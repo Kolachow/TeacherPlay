@@ -10,6 +10,6 @@ UI tylko w tp-app. Teksty przez klucze Fluent. Kolory tylko z motywu. Odświeża
 - Układy classic, studio i lesson to tylko widoki na te same dane i komponenty (`ui::layouts`).
 - Nowy klucz Fluent = wpis we wszystkich 6 plikach `.ftl` (EN jako tymczasowa wartość).
 - Logikę (undo/redo, harmonogram, segmentacja) wołaj z tp-core; nie powielaj jej w widokach.
-- Gdy `cargo` nie jest w PATH: w Bash `export PATH="$HOME/.cargo/bin:$PATH"`.
+- Gdy `cargo` nie działa (stare zmienne środowiskowe), zaczynaj każde polecenie Bash od `export RUSTUP_HOME=D:/AI/Rust/rustup CARGO_HOME=D:/AI/Rust/cargo PATH="/d/AI/Rust/cargo/bin:$PATH"`. Nie uruchamiaj `cargo` bez `CARGO_HOME`: pobrałby crate'y na dysk C:.
 
 Zwróć: listę zmian, wynik `cargo check` i testów, krótką instrukcję ręcznego sprawdzenia w oknie, otwarte kwestie. Nie commituj.

@@ -9,6 +9,6 @@ Wątek audio bez alokacji i blokad (ring buffer, komunikaty przez kanał lock-fr
 - Silnik czyta harmonogram odtwarzania z tp-core (PLAN.md §3.3), nie surowy plik. Tempo bez zmiany wysokości dźwięku.
 - Wideo (tp-video): zegarem nadrzędnym jest audio. Wideo pomija lub powtarza klatki, nigdy nie zmienia czasu dźwięku (PLAN.md §3.3 „Wideo MP4”).
 - Logikę testuj deterministycznie bez urządzenia audio (render do bufora). Testy na prawdziwym urządzeniu oznaczaj `#[ignore]`, bo CI nie ma karty dźwiękowej.
-- Gdy `cargo` nie jest w PATH: w Bash `export PATH="$HOME/.cargo/bin:$PATH"`.
+- Gdy `cargo` nie działa (stare zmienne środowiskowe), zaczynaj każde polecenie Bash od `export RUSTUP_HOME=D:/AI/Rust/rustup CARGO_HOME=D:/AI/Rust/cargo PATH="/d/AI/Rust/cargo/bin:$PATH"`. Nie uruchamiaj `cargo` bez `CARGO_HOME`: pobrałby crate'y na dysk C:.
 
 Zwróć: listę zmian, wyniki testów i pomiarów opóźnień, otwarte kwestie. Nie commituj.

@@ -10,7 +10,7 @@
 - [ ] Faza 7 – Jakość
 - [ ] Faza 8 – Wydanie 1.0
 
-Następny krok: Faza 0 (szkielet), po akceptacji autora.
+Następny krok: Faza 0 (szkielet), dopiero na wyraźne polecenie autora.
 
 ---
 
@@ -20,11 +20,11 @@ Następny krok: Faza 0 (szkielet), po akceptacji autora.
 
 | Narzędzie | Wersja | Uwagi |
 |---|---|---|
-| Rust (rustup) | 1.100.1 stable, rustup 1.29.3 | `x86_64-pc-windows-msvc`, clippy, rustfmt. Zainstalowany przez winget (`Rustlang.Rustup`). Leży jeszcze na C: (`%USERPROFILE%\.rustup` 1,3 GB, `%USERPROFILE%\.cargo` 0,95 GB); przeniesienie na D: tylko za zgodą autora. |
+| Rust (rustup) | 1.100.1 stable, rustup 1.29.3 | `x86_64-pc-windows-msvc`, clippy, rustfmt. Zainstalowany przez winget (`Rustlang.Rustup`), 2026-12-03 przeniesiony za zgodą autora z C: do `D:\AI\Rust` (na C: zwolnione 2,27 GB): `RUSTUP_HOME` = `D:\AI\Rust\rustup`, `CARGO_HOME` = `D:\AI\Rust\cargo`, w PATH `D:\AI\Rust\cargo\bin`. Kopia poprzedniego PATH i wpisu deinstalatora: `D:\AI\Rust\_backup\`. |
 | VS Build Tools 2026 | MSVC 14.51, Windows SDK 10.0.26100 | Było. Linkowanie sprawdzone (debug i release). `signtool` jest w SDK. |
 | Git | 2.56 | Było. |
 | GitHub CLI | 2.103 | Było. Zalogowane jako `Kolachow` (zakresy `repo`, `workflow`). |
-| cargo-deny | 0.22.3 | `cargo install cargo-deny --locked` (w `%USERPROFILE%\.cargo\bin`, na C:). |
+| cargo-deny | 0.22.3 | `cargo install cargo-deny --locked` (w `D:\AI\Rust\cargo\bin`). |
 | Inno Setup 6 | brak | Potrzebny dopiero w Fazie 6: `winget install --id JRSoftware.InnoSetup -e --source winget --location "D:\AI\Inno Setup 6"` (6.7.3). |
 | LLVM/libclang | niepotrzebny | Decyzja autora: Signalsmith bez bindgen (niżej). |
 
