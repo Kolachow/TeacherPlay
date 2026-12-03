@@ -20,15 +20,16 @@ Następny krok: Faza 0 (szkielet), po akceptacji autora.
 
 | Narzędzie | Wersja | Uwagi |
 |---|---|---|
-| Rust (rustup) | 1.100.1 stable, rustup 1.29.3 | `x86_64-pc-windows-msvc`, clippy, rustfmt. Zainstalowany przez winget (`Rustlang.Rustup`). |
+| Rust (rustup) | 1.100.1 stable, rustup 1.29.3 | `x86_64-pc-windows-msvc`, clippy, rustfmt. Zainstalowany przez winget (`Rustlang.Rustup`). Leży jeszcze na C: (`%USERPROFILE%\.rustup` 1,3 GB, `%USERPROFILE%\.cargo` 0,95 GB); przeniesienie na D: tylko za zgodą autora. |
 | VS Build Tools 2026 | MSVC 14.51, Windows SDK 10.0.26100 | Było. Linkowanie sprawdzone (debug i release). `signtool` jest w SDK. |
 | Git | 2.56 | Było. |
 | GitHub CLI | 2.103 | Było. Zalogowane jako `Kolachow` (zakresy `repo`, `workflow`). |
-| cargo-deny | 0.22.3 | `cargo install cargo-deny --locked`. |
-| Inno Setup 6 | brak | Potrzebny dopiero w Fazie 6: `winget install --id JRSoftware.InnoSetup -e --source winget` (6.7.3). |
+| cargo-deny | 0.22.3 | `cargo install cargo-deny --locked` (w `%USERPROFILE%\.cargo\bin`, na C:). |
+| Inno Setup 6 | brak | Potrzebny dopiero w Fazie 6: `winget install --id JRSoftware.InnoSetup -e --source winget --location "D:\AI\Inno Setup 6"` (6.7.3). |
 | LLVM/libclang | niepotrzebny | Decyzja autora: Signalsmith bez bindgen (niżej). |
 
 - Repozytorium: https://github.com/Kolachow/TeacherPlay (publiczne, GPL-3.0, gałąź `main`).
+- Zasada autora (2026-12-03): wszystko, co instalujemy i pobieramy dla projektu, trafia na dysk D: (szczegóły w `CLAUDE.md`, sekcja „Środowisko”).
 - Smoke build całego stosu (poza crate'em `signalsmith-stretch`): czysty build debug ok. 60 s; `cargo deny check licenses` przechodzi z polityką niżej.
 
 ### Decyzje autora (2026-12-03, wpisane też do PLAN.md §2, §3.1, §3.4)

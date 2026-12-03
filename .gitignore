@@ -2,6 +2,9 @@
 /target/
 **/*.rs.bk
 
+# Scratch builds, probes and temporary downloads (kept on drive D:, never committed)
+/.tmp/
+
 # Claude Code: local, per-user settings
 /.claude/settings.local.json
 

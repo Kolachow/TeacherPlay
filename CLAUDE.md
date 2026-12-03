@@ -29,6 +29,11 @@
 5. Jedna faza = jedna sesja pracy; po akceptacji autor może zrobić `/clear`.
 
 ## Środowisko (sprawdzone 2026-12-03)
+- **Dysk C: ma mało miejsca. Wszystko, co instalujesz lub pobierasz dla projektu, instaluj i trzymaj na dysku D:** (polecenie autora z 2026-12-03).
+  - Narzędzia: `D:\AI\<narzędzie>` (jest tam już `D:\AI\Git`). W winget podawaj `--location`, np. `winget install --id JRSoftware.InnoSetup -e --source winget --location "D:\AI\Inno Setup 6"`.
+  - Próbne buildy, sondy i pobrane pliki tymczasowe: katalog `.tmp\` w repozytorium (jest w `.gitignore`), a nie `%TEMP%` ani scratchpad na C:. `cargo install` uruchamiaj z `--target-dir .tmp\cargo-install`.
+  - Buildy projektu trafiają do `target\` w repozytorium, czyli na D:.
+  - Rust (`%USERPROFILE%\.rustup`) i cache cargo (`%USERPROFILE%\.cargo`) leżą jeszcze na C: (ok. 2,3 GB). Przenoś je tylko za zgodą autora.
 - Rust 1.100.1 stable (rustup 1.29.3, clippy, rustfmt), cargo-deny 0.22.3. VS Build Tools 2026: MSVC 14.51, Windows SDK 10.0.26100 (z `signtool`). Git 2.56. GitHub CLI 2.103 zalogowane jako `Kolachow`. Remote `origin` = `https://github.com/Kolachow/TeacherPlay`, gałąź `main`.
 - Gdy `cargo` nie jest w PATH (aplikacja uruchomiona przed instalacją rustup): w Bash `export PATH="$HOME/.cargo/bin:$PATH"`, w PowerShell `$env:Path = "$env:USERPROFILE\.cargo\bin;" + $env:Path`.
 - PowerShell to Windows PowerShell 5.1: brak `&&` i `||`, a `>` i `Out-File` zapisują UTF-16 albo UTF-8 z BOM. Pliki twórz narzędziem Write, polecenia w stylu POSIX uruchamiaj w Bash (Git Bash).
