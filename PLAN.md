@@ -54,6 +54,8 @@ Repozytorium: `github.com/Kolachow/TeacherPlay`, licencja **GPL-3.0-or-later** (
 - „Pomiń ścieżkę dźwiękową” = przeskok na początek następnego fragmentu z dźwiękiem (pomija bieżący fragment i pauzę po nim).
 - Zmienione długości pauz są stosowane w czasie odtwarzania (plik źródłowy nie jest modyfikowany). Eksport zmodyfikowanego audio do pliku nie jest w zakresie v1.
 - Pilot prezentacyjny wysyła standardowe klawisze (PageUp/PageDown, B lub `.`, F5/Shift+F5, Esc). Mapowanie jest konfigurowalne w ustawieniach.
+- Zmiana tempa: kod C++ Signalsmith Stretch (MIT) dołączony do repozytorium i kompilowany przez `cc` (MSVC) z własnym wiązaniem FFI, bez crate'a `signalsmith-stretch` i bez bindgen/LLVM. Prototyp sprawdzony 3.12.2026.
+- Fonty: zostają domyślne fonty egui (`epaint_default_fonts`, OFL-1.1 i Ubuntu Font Licence, dane wbudowane w program). `deny.toml` ma wyjątek tylko dla tego crate'a.
 
 ---
 
@@ -68,7 +70,7 @@ Repozytorium: `github.com/Kolachow/TeacherPlay`, licencja **GPL-3.0-or-later** (
 | Dekodowanie WMA (+ awaryjnie wszystko inne) | **Windows Media Foundation** przez crate `windows` | MIT/Apache-2.0 | Wbudowany w Windows 10/11, zero dodatkowych DLL, brak FFmpeg. |
 | Dekodowanie wideo (MP4: H.264/HEVC) | **Windows Media Foundation** (Source Reader + Video Processor → klatki RGB32) | systemowe | Kodeki wideo dostarcza Windows, więc nie dołączamy FFmpeg ani kodeków. Brak problemów licencyjnych i patentowych, a `.exe` rośnie minimalnie. HEVC wymaga rozszerzenia z Microsoft Store; jeśli go nie ma, plik otwiera się jako sam dźwięk z komunikatem. |
 | Wyjście audio | **cpal** (WASAPI) | Apache-2.0 | Niskie opóźnienie, standard w Rust. |
-| Zmiana tempa | **signalsmith-stretch** (binding Rust) | MIT | Wysoka jakość time-stretch bez zmiany wysokości. Plan B: własna implementacja WSOLA w module `dsp::stretch` (wystarczająca dla mowy). |
+| Zmiana tempa | **Signalsmith Stretch** (kod C++ w repozytorium, kompilowany przez `cc`/MSVC, własne wiązanie FFI bez bindgen) | MIT | Wysoka jakość time-stretch bez zmiany wysokości, bez LLVM/libclang na maszynie budującej (decyzja autora 3.12.2026). Plan B: własna implementacja WSOLA w module `dsp::stretch` (wystarczająca dla mowy). |
 | Resampling | **rubato** | MIT | Do ujednolicenia częstotliwości próbkowania z urządzeniem. |
 | Dane | **rusqlite** (feature `bundled`) | MIT | Jeden plik bazy, transakcje = brak utraty danych. |
 | Serializacja | serde + serde_json | MIT/Apache | Import/eksport, snapshoty. |
@@ -76,6 +78,8 @@ Repozytorium: `github.com/Kolachow/TeacherPlay`, licencja **GPL-3.0-or-later** (
 | HTTP (aktualizacje) | **ureq** + rustls | MIT/Apache | Lekki, synchroniczny, bez tokio. |
 | Weryfikacja podpisu | `WinVerifyTrust` przez crate `windows` | — | Program instaluje tylko aktualizacje podpisane tym samym certyfikatem. |
 | Instalator | **Inno Setup 6** | licencja Inno (wolno używać w projektach GPL) | Wbudowane tłumaczenia wszystkich 6 języków, wybór instalacji per-user / dla wszystkich, skrypty Pascal (limit 3 s na sprawdzenie GitHub). |
+
+> Wersje i funkcje (features) zweryfikowane 3.12.2026, razem z odstępstwami od tej tabeli: `PROGRESS.md` → „Zweryfikowany stos”.
 
 ### 3.2 Struktura repozytorium (Cargo workspace)
 
@@ -155,7 +159,7 @@ Tabele: `media` (hash, nazwa oryginalna, długość, format), `playlist`, `playl
 - Plik `.tpplaylist` (ZIP): `playlist.json` + opcjonalnie pliki audio. Opcja „eksportuj z nagraniami” / „tylko modyfikacje”. Import dopasowuje nagrania po hashu.
 
 ### 3.4 Zgodność licencji
-Wszystkie zależności to MIT, Apache-2.0 lub MPL-2.0, zgodne z GPL-3.0. Program wydajemy jako **GPL-3.0-or-later**. CI uruchamia `cargo deny check licenses` i blokuje zależność z niezgodną licencją. Nie używamy FFmpeg, więc nie ma kwestii patentowych ani LGPL.
+Wszystkie zależności mają licencje zgodne z GPL-3.0: głównie MIT, Apache-2.0 i MPL-2.0, a pośrednio także BSD, ISC, Zlib, Unicode-3.0, BSL-1.0, CC0 i CDLA-Permissive-2.0 (lista `allow` w `deny.toml`). Jedyny wyjątek to dane fontów egui (`epaint_default_fonts`: OFL-1.1 i Ubuntu Font Licence), dopuszczone decyzją autora tylko dla tego crate'a. Program wydajemy jako **GPL-3.0-or-later**. CI uruchamia `cargo deny check licenses` i blokuje zależność z niezgodną licencją. Nie używamy FFmpeg, więc nie ma kwestii patentowych ani LGPL.
 
 ### 3.5 Lekkość (budżety, sprawdzane w Fazie 7)
 - `.exe` aplikacji ≤ 15 MB, launcher ≤ 1 MB, instalator ≤ 10 MB.
