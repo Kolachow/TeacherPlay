@@ -1,0 +1,545 @@
+# TeacherPlay — plan budowy dla Claude Code
+
+> Ten dokument jest instrukcją dla Claude Code (Opus 5.5). Wklej go do pustego repozytorium jako `PLAN.md`, a sekcję „CLAUDE.md” i „Definicje subagentów” zapisz jako osobne pliki (patrz §11). Następnie powiedz Claude Code: *„Realizuj PLAN.md od Fazy 0. Po każdej fazie zatrzymaj się i pokaż mi wynik.”*
+
+---
+
+## 1. Cel produktu
+
+TeacherPlay to lekki program na Windows 10/11 (x64) dla nauczycieli języków obcych do odtwarzania nagrań lekcyjnych. Program:
+
+- analizuje ścieżkę dźwiękową i wykrywa **pauzy** (cisza) oraz **fragmenty z dźwiękiem**,
+- pokazuje je na widmie (waveform) na całą szerokość okna, w dwóch kolorach, z możliwością przybliżania,
+- pod widmem pokazuje długość każdej pauzy i każdego fragmentu,
+- pozwala zmienić długość pauzy (kliknięcie w liczbę → wpisanie nowej wartości) albo ją pominąć (przycisk „×”),
+- pozwala w trakcie trwania pauzy kliknąć „Pomiń pauzę”,
+- pozwala przenieść **jeden** fragment (pauzę albo część z dźwiękiem) do linii szczegółowej poniżej i dodać w nim znaczniki z opisami,
+- potrafi automatycznie podzielić nagranie na części zadania (po krótkich pauzach), a całą automatyczną zmianę można cofnąć jednym krokiem,
+- zarządza listą plików i playlistami z własnymi kopiami modyfikacji,
+- przywraca po uruchomieniu dokładnie ten stan, który był przy zamknięciu,
+- aktualizuje się sam z GitHub, z możliwością powrotu do poprzedniej wersji.
+
+Repozytorium: `github.com/Kolachow/TeacherPlay`, licencja **GPL-3.0-or-later** (wszystkie wybrane zależności są z nią zgodne, patrz §3.4).
+
+---
+
+## 2. Decyzje użytkownika (źródło prawdy)
+
+| # | Temat | Decyzja |
+|---|---|---|
+| 1 | Formaty | MP3, WAV, OGG, FLAC, M4A/AAC, WMA oraz MP4. Dla MP4 nauczyciel wybiera: **sam dźwięk** albo **dźwięk z obrazem** (przełącznik per plik, domyślnie ustawiany w Ustawieniach) |
+| 2 | Próg ciszy | Globalny suwak czułości (dB) + minimalna długość ciszy |
+| 3 | Edycja pauzy | Pod widmem długość pauzy. Klik → wpisanie nowej wartości (pauza trwa tyle, ile wpisano: wydłużenie dokłada ciszę, skrócenie ją obcina). Przycisk „×” → pauza pomijana przy odtwarzaniu |
+| 4 | Tempo | 0,25×–2,0×, krok 0,25×, bez zmiany wysokości dźwięku |
+| 5 | Linia szczegółowa | Tylko jeden fragment naraz (pauza albo część z dźwiękiem), na całą szerokość, ze znacznikami i opisami |
+| 6 | Cofanie | Undo/Redo (Ctrl+Z / Ctrl+Y) **oraz** przyciski graficzne |
+| 7 | Playlisty | Każda playlista ma własną kopię modyfikacji. PPM na pliku → „Wyślij do playlisty…” kopiuje nagranie z modyfikacjami |
+| 8 | Dane | `%APPDATA%\TeacherPlay`, import/eksport playlist |
+| 9 | Pliki audio | Kopiowane do biblioteki programu |
+| 10 | Sterowanie | Klawiatura, mysz, pilot prezentacyjny |
+| 11 | Okna | Wszystko w jednym oknie, bez trybu na drugi monitor |
+| 12 | Nazwa / licencja | TeacherPlay, konto Kolachow, GPL-3.0 (MIT tylko jeśli zależności wymuszą) |
+| 13 | Podpis | Ręcznie, SimplySign na komputerze autora |
+| 14 | Platforma | Windows 10 i 11, tylko x64 |
+| 15 | Aktualizacje | W pełni automatyczne, baner „Zaktualizowano · Wróć do poprzedniej wersji · ×”, po powrocie mały tekst o nowej wersji przy każdym starcie |
+| 16 | Instalator | Wybór: dla bieżącego użytkownika albo dla wszystkich |
+| 17 | Deinstalacja | Osobna strona z dwoma pytaniami (oba domyślnie zaznaczone): usunąć skopiowane pliki dźwiękowe? usunąć konfigurację? Przy obu zaznaczonych: czysta deinstalacja bez żadnego śladu (§4.5) |
+| — | Języki | PL, EN, ES, IT, FR, DE w programie i instalatorze, zmiana w locie |
+| — | Wygląd | Tryb jasny/ciemny + motywy: rubinowy, szafirowy, szmaragdowy, ametystowy, cytrynowy, onyksowy |
+| — | Układy | Układ autora + dwa dodatkowe do wyboru (§6) |
+| 18 | Grafiki | Wszystkie potrzebne grafiki (logo, ikona, ikony przycisków, grafiki instalatora, baner README) generowane przez **Canva połączoną z Claude Code** (§7.1) |
+
+### Ustalenia doprecyzowane (potwierdzone przez autora 3.12.2026)
+- Znacznik = punkt w czasie + krótki opis (np. „Zadanie 2a”), opcjonalnie kolor. Znaczniki widać też jako cienkie kreski na głównym widmie.
+- „Pomiń ścieżkę dźwiękową” = przeskok na początek następnego fragmentu z dźwiękiem (pomija bieżący fragment i pauzę po nim).
+- Zmienione długości pauz są stosowane w czasie odtwarzania (plik źródłowy nie jest modyfikowany). Eksport zmodyfikowanego audio do pliku nie jest w zakresie v1.
+- Pilot prezentacyjny wysyła standardowe klawisze (PageUp/PageDown, B lub `.`, F5/Shift+F5, Esc). Mapowanie jest konfigurowalne w ustawieniach.
+
+---
+
+## 3. Architektura techniczna
+
+### 3.1 Stos (stan na grudzień 2026; Claude Code ma przed startem zweryfikować najnowsze wersje na crates.io)
+
+| Obszar | Wybór | Licencja | Uzasadnienie |
+|---|---|---|---|
+| GUI | **egui + eframe** (renderer `glow`, nie `wgpu`) | MIT/Apache-2.0 | Najmniejszy binarny i najmniejsze zużycie RAM, natywne rysowanie własnego widma, łatwe motywy w locie, jeden `.exe`. Slint byłby ładniejszy „z pudełka”, ale jego licencja (GPL/royalty-free/komercyjna) komplikuje sprawę, a rysowanie dużych widm jest tam trudniejsze. |
+| Dekodowanie | **Symphonia 0.6** (MP3, WAV, OGG/Vorbis, FLAC, AAC/M4A, MP4/ISO-MP4) | MPL-2.0 | Czysty Rust, zgodny z GPL-3.0. |
+| Dekodowanie WMA (+ awaryjnie wszystko inne) | **Windows Media Foundation** przez crate `windows` | MIT/Apache-2.0 | Wbudowany w Windows 10/11, zero dodatkowych DLL, brak FFmpeg. |
+| Dekodowanie wideo (MP4: H.264/HEVC) | **Windows Media Foundation** (Source Reader + Video Processor → klatki RGB32) | systemowe | Kodeki wideo dostarcza Windows, więc nie dołączamy FFmpeg ani kodeków. Brak problemów licencyjnych i patentowych, a `.exe` rośnie minimalnie. HEVC wymaga rozszerzenia z Microsoft Store; jeśli go nie ma, plik otwiera się jako sam dźwięk z komunikatem. |
+| Wyjście audio | **cpal** (WASAPI) | Apache-2.0 | Niskie opóźnienie, standard w Rust. |
+| Zmiana tempa | **signalsmith-stretch** (binding Rust) | MIT | Wysoka jakość time-stretch bez zmiany wysokości. Plan B: własna implementacja WSOLA w module `dsp::stretch` (wystarczająca dla mowy). |
+| Resampling | **rubato** | MIT | Do ujednolicenia częstotliwości próbkowania z urządzeniem. |
+| Dane | **rusqlite** (feature `bundled`) | MIT | Jeden plik bazy, transakcje = brak utraty danych. |
+| Serializacja | serde + serde_json | MIT/Apache | Import/eksport, snapshoty. |
+| i18n | **fluent** (`fluent-bundle`) + pliki `.ftl` | MIT/Apache | Odmiana liczb (ważne w PL), zmiana w locie. |
+| HTTP (aktualizacje) | **ureq** + rustls | MIT/Apache | Lekki, synchroniczny, bez tokio. |
+| Weryfikacja podpisu | `WinVerifyTrust` przez crate `windows` | — | Program instaluje tylko aktualizacje podpisane tym samym certyfikatem. |
+| Instalator | **Inno Setup 6** | licencja Inno (wolno używać w projektach GPL) | Wbudowane tłumaczenia wszystkich 6 języków, wybór instalacji per-user / dla wszystkich, skrypty Pascal (limit 3 s na sprawdzenie GitHub). |
+
+### 3.2 Struktura repozytorium (Cargo workspace)
+
+```
+TeacherPlay/
+├─ CLAUDE.md
+├─ PLAN.md
+├─ .claude/agents/*.md            # definicje subagentów z effort (§11)
+├─ crates/
+│  ├─ tp-core/        # model danych, komendy undo/redo, detekcja ciszy, harmonogram odtwarzania (bez GUI, w pełni testowalny)
+│  ├─ tp-audio/       # dekodowanie (Symphonia + Media Foundation), cache widma, silnik odtwarzania, time-stretch
+│  ├─ tp-video/       # dekodowanie wideo MP4 przez Media Foundation, kolejka klatek, synchronizacja z zegarem audio
+│  ├─ tp-store/       # SQLite, biblioteka plików, migracje schematu, snapshoty, import/eksport
+│  ├─ tp-i18n/        # Fluent + pliki locales/*.ftl
+│  ├─ tp-update/      # sprawdzanie GitHub, pobieranie, weryfikacja, przełączanie wersji, rollback
+│  ├─ tp-launcher/    # malutki TeacherPlay.exe (stała ścieżka skrótu)
+│  └─ tp-app/         # eframe GUI: układy, motywy, widgety widma, skróty
+├─ installer/
+│  ├─ TeacherPlay.iss
+│  └─ languages/      # dodatkowe komunikaty instalatora w 6 językach
+├─ assets/
+│  ├─ icons/          # ikony przycisków (SVG z Canva)
+│  ├─ brand/          # logo, app.ico, grafiki instalatora, baner README
+│  └─ canva-sources.md # link do każdego projektu w Canva + data eksportu
+├─ scripts/
+│  ├─ build-release.ps1   # cargo build --release + zebranie plików
+│  ├─ sign.ps1            # podpis SimplySign (ręcznie u autora)
+│  └─ publish.ps1         # gh release create + manifest
+└─ .github/workflows/ci.yml   # testy, clippy, fmt, build (bez podpisu)
+```
+
+### 3.3 Kluczowe mechanizmy
+
+**Detekcja ciszy (tp-core)**
+- Przy imporcie plik jest dekodowany raz do mono f32, liczone są okna RMS co 10 ms i zapisywany cache (`peaks` na kilku poziomach zoomu + RMS) w bibliotece. Kolejne otwarcia nie dekodują pliku ponownie.
+- Pauza = ciągłe okna poniżej progu dB, dłuższe niż „minimalna długość ciszy”. Fragment z dźwiękiem = wszystko pomiędzy.
+- Zmiana suwaka przelicza tylko segmentację z cache (milisekundy), nie dekoduje pliku.
+
+**Harmonogram odtwarzania (tp-core)**
+- Modyfikacje (`PauseOverride { segment_id, length_ms | Skip }`) zamieniają oryginalną oś czasu w listę „odcinków odtwarzania”: fragment źródła, wstawiona cisza, pominięcie.
+- Silnik odtwarzania czyta harmonogram, a nie surowy plik. Dzięki temu „Pomiń pauzę”, „Pomiń ścieżkę”, ±5/10/30 s i tempo działają spójnie.
+- Przewijanie ±N s liczone jest w czasie harmonogramu (po modyfikacjach). W ustawieniach przełącznik: czas harmonogramu / czas oryginału.
+
+**Wideo MP4 (tp-video)**
+- Tryby per plik: „Sam dźwięk” / „Dźwięk z obrazem” (przełącznik nad widmem i w menu kontekstowym pliku; domyślny tryb w Ustawieniach). Przełączenie nie przerywa odtwarzania.
+- Zegarem nadrzędnym jest audio. Wątek wideo dekoduje z wyprzedzeniem 3–5 klatek i wyświetla tę, której znacznik czasu odpowiada aktualnej pozycji w harmonogramie (po przeliczeniu tempa). Przy tempie ≠ 1,0× klatki są pomijane lub powtarzane, wideo nigdy nie zmienia czasu dźwięku.
+- Pauza wydłużona przez nauczyciela: obraz zatrzymuje się na ostatniej klatce. Pauza pominięta lub „Pomiń pauzę”/„Pomiń ścieżkę”: seek wideo do najbliższej klatki kluczowej i dokładne dojście do pozycji.
+- Panel wideo w oknie głównym (tylko w trybie „Dźwięk z obrazem”): w układzie klasycznym zastępuje prawą połowę górnej części (playlisty chowają się w zakładce), w „Studio” nad widmem, w „Lekcja” zajmuje środek ekranu. Rozmiar panelu regulowany przeciąganiem, proporcje obrazu zachowane. Zgodnie z decyzją 11 nie ma osobnego okna.
+- W trybie „Sam dźwięk” wideo nie jest w ogóle dekodowane (zero dodatkowego CPU).
+- Budżet: odtwarzanie wideo 1080p ≤ 15% CPU (dekodowanie sprzętowe DXVA przez Media Foundation, gdy dostępne).
+
+**Undo/Redo (tp-core)**
+- Wzorzec Command: każda zmiana (długość pauzy, pominięcie, znacznik, auto-podział, zmiana playlisty, wysłanie do playlisty) to komenda z `apply`/`revert`.
+- Auto-podział to jedna komenda złożona, więc jedno Ctrl+Z cofa całość.
+- Historia jest per playlista, zapisywana w bazie (przetrwa restart, limit 200 kroków).
+- Przyciski ↶ ↷ w pasku narzędzi z podpowiedzią, co zostanie cofnięte.
+
+**Automatyczny podział na części zadania**
+- Przycisk „Wykryj części”: szuka krótkich pauz (np. 0,3–1,2 s, regulowane) oraz dłuższych pauz rozdzielających zadania, proponuje znaczniki „Część 1…N”. Podgląd przed zatwierdzeniem, zatwierdzenie = jedna komenda undo.
+
+**Biblioteka i dane (tp-store)**
+```
+%APPDATA%\TeacherPlay\
+├─ teacherplay.db            # SQLite (WAL)
+├─ library\<sha256>.<ext>    # skopiowane pliki audio (deduplikacja po hashu)
+├─ cache\<sha256>.peaks      # cache widma/RMS (można odtworzyć)
+├─ snapshots\<wersja>\       # kopia bazy przed migracją do nowej wersji (rollback)
+└─ logs\
+```
+Tabele: `media` (hash, nazwa oryginalna, długość, format), `playlist`, `playlist_item` (kopia modyfikacji, kolejność), `segment_override`, `marker`, `undo_log`, `settings`, `session_state`.
+
+**Pełne przywracanie stanu**
+- `session_state` zapisuje: układ, motyw, tryb, język, rozmiar/pozycję okna, otwartą playlistę, listę plików w lewym panelu, zaznaczony plik, pozycję odtwarzania, zoom i przewinięcie widma, fragment w linii szczegółowej, tempo, próg ciszy.
+- Zapis: przy każdej zmianie z opóźnieniem 1 s oraz przy zamknięciu. Po starcie stan jest odtwarzany w całości (odtwarzanie jest wstrzymane w zapamiętanym miejscu).
+
+**Import/eksport playlist**
+- Plik `.tpplaylist` (ZIP): `playlist.json` + opcjonalnie pliki audio. Opcja „eksportuj z nagraniami” / „tylko modyfikacje”. Import dopasowuje nagrania po hashu.
+
+### 3.4 Zgodność licencji
+Wszystkie zależności to MIT, Apache-2.0 lub MPL-2.0, zgodne z GPL-3.0. Program wydajemy jako **GPL-3.0-or-later**. CI uruchamia `cargo deny check licenses` i blokuje zależność z niezgodną licencją. Nie używamy FFmpeg, więc nie ma kwestii patentowych ani LGPL.
+
+### 3.5 Lekkość (budżety, sprawdzane w Fazie 7)
+- `.exe` aplikacji ≤ 15 MB, launcher ≤ 1 MB, instalator ≤ 10 MB.
+- RAM w spoczynku ≤ 80 MB z 20 plikami na liście.
+- CPU w trakcie odtwarzania ≤ 3% na typowym laptopie, 0% gdy nic się nie dzieje (egui odświeża tylko przy zmianach i podczas odtwarzania).
+- Profil release: `lto = "fat"`, `codegen-units = 1`, `opt-level = 3`, `strip = true`, `panic = "abort"`.
+
+---
+
+## 4. Instalator, aktualizacje, rollback
+
+### 4.1 Układ instalacji (skrót na pulpicie nigdy nie jest ruszany)
+```
+<katalog instalacji>\                         # per-user: %LOCALAPPDATA%\Programs\TeacherPlay
+│                                              # dla wszystkich: %ProgramFiles%\TeacherPlay (launcher)
+├─ TeacherPlay.exe        # launcher, cel skrótu, nigdy nie zmienia ścieżki
+├─ current.json           # { "active": "1.3.0", "previous": "1.2.1", "pinned": false }
+└─ versions\
+   ├─ 1.2.1\teacherplay-app.exe
+   └─ 1.3.0\teacherplay-app.exe
+```
+- Dla instalacji „dla wszystkich” katalog `versions\` i `current.json` leżą w `%ProgramData%\TeacherPlay\`, a instalator nadaje grupie Users prawo zapisu tylko do tego katalogu. Dzięki temu aktualizacja nie wymaga UAC.
+- Skrót wskazuje zawsze na `TeacherPlay.exe` launchera. Aktualizacja nigdy nie tworzy ani nie usuwa skrótu, więc nie zmienia jego miejsca na pulpicie. Instalator przy ponownym uruchomieniu (reinstalacja) też nie odtwarza istniejącego skrótu (`Flags: uninsneveruninstall` + sprawdzenie, czy skrót już istnieje).
+- Przechowywane są najwyżej 2 wersje (aktywna i poprzednia).
+
+### 4.2 Automatyczna aktualizacja (tp-update)
+1. Przy starcie (w tle, nie blokuje UI) zapytanie do `api.github.com/repos/Kolachow/TeacherPlay/releases/latest` z timeoutem 5 s.
+2. Jeśli jest nowsza wersja: pobranie `teacherplay-app-<ver>.zip` + `SHA256SUMS` do `versions\<ver>.tmp`, weryfikacja SHA-256 i podpisu Authenticode (`WinVerifyTrust`, ten sam wystawca co bieżący plik).
+3. Rozpakowanie do `versions\<ver>\`, zapis snapshotu bazy do `snapshots\<stara wersja>\`, atomowa podmiana `current.json` (zapis do pliku tymczasowego + `MoveFileEx` z `REPLACE_EXISTING`).
+4. Nowa wersja działa od następnego uruchomienia (bez przerywania lekcji). Opcja w ustawieniach: „Uruchom ponownie teraz”.
+5. Po pierwszym starcie nowej wersji: baner u góry: *„TeacherPlay został zaktualizowany do 1.3.0. [Wróć do poprzedniej wersji] [×]”*.
+
+### 4.3 Powrót do poprzedniej wersji
+- Klik „Wróć…”: ustawienie `active = previous`, `pinned = true`, przywrócenie snapshotu bazy z momentu sprzed aktualizacji, restart przez launcher.
+- Gdy `pinned = true`: brak automatycznej instalacji. Przy każdym starcie mały tekst u góry: *„Dostępna jest nowa wersja 1.3.0. [Zainstaluj] [×]”*. „×” ukrywa go do następnego uruchomienia.
+- **Ochrona danych:** migracje schematu bazy są tylko „w przód”, a przed każdą migracją wykonywany jest snapshot. Rollback przywraca snapshot. Zmiany zrobione w nowej wersji przed rollbackiem są zachowywane w `snapshots\rolled-back-<data>\` (nic nie znika bezpowrotnie).
+- Launcher: jeśli aktywna wersja nie wystartuje 2 razy z rzędu (brak sygnału „started” w ciągu 15 s), automatycznie wraca do poprzedniej.
+
+### 4.4 Instalator (Inno Setup)
+- Języki: Polski, English, Español, Italiano, Français, Deutsch (wbudowane pliki `.isl` + własne komunikaty). Język wybierany na starcie, domyślnie język systemu. Wybrany język jest przekazywany do programu jako ustawienie początkowe.
+- `PrivilegesRequiredOverridesAllowed=dialog`: wybór „Tylko dla mnie” / „Dla wszystkich użytkowników”.
+- **Sprawdzenie nowszej wersji przed instalacją:** `InitializeSetup` wywołuje WinHTTP (`WinHttp.WinHttpRequest.5.1` przez COM) z `SetTimeouts(1000,1000,1000,1500)` i twardym limitem całkowitym **3 s** (osobny wątek/`MsgWaitForMultipleObjects`). Jeśli GitHub ma nowszą wersję niż wbudowana: pobranie nowego instalatora (`DownloadTemporaryFile` z paskiem postępu), weryfikacja SHA-256 i podpisu, uruchomienie go z tymi samymi parametrami i zakończenie bieżącego. Jeśli brak sieci lub minie 3 s: instalacja wbudowanej wersji bez komunikatu.
+- Reinstalacja/aktualizacja instalatorem nigdy nie kasuje `%APPDATA%\TeacherPlay` ani skrótu.
+- Deinstalacja: patrz §4.5.
+
+### 4.5 Deinstalacja (osobna strona z pytaniami, czysta deinstalacja)
+Inno Setup nie ma stron kreatora w deinstalatorze, więc strona jest budowana jako własny formularz (`CreateCustomForm` w `InitializeUninstall`) w języku wybranym przy instalacji. Zawiera:
+
+```
+Odinstalowywanie programu TeacherPlay
+
+[✓] Usuń pliki dźwiękowe skopiowane do programu
+    (biblioteka nagrań: X plików, Y MB)
+[✓] Usuń moje ustawienia i playlisty z tego komputera
+
+                                   [Wstecz] [Odinstaluj] [Anuluj]
+```
+- Oba pola domyślnie zaznaczone. Rozmiar biblioteki liczony przed pokazaniem strony.
+- Tryb cichy (`/SILENT`, `/VERYSILENT`) zachowuje się jak przy obu zaznaczonych; parametry `/KEEPAUDIO` i `/KEEPCONFIG` pozwalają je wyłączyć.
+- Odznaczone tylko „pliki dźwiękowe”: zostaje wyłącznie `%APPDATA%\TeacherPlay\library\` (z plikiem `README.txt` o pochodzeniu plików). Odznaczone tylko „ustawienia”: zostaje baza, ustawienia i snapshoty, biblioteka jest usuwana.
+
+**Lista „bez śladu” (przy obu zaznaczonych)** — deinstalator usuwa i na końcu sprawdza, że nic nie zostało:
+1. Katalog instalacji (launcher, `current.json`, `versions\`, pobrane i niedokończone aktualizacje `*.tmp`).
+2. `%APPDATA%\TeacherPlay\` w całości (baza, biblioteka, cache, snapshoty, logi).
+3. `%LOCALAPPDATA%\TeacherPlay\` (jeśli istnieje) i `%TEMP%\TeacherPlay*`.
+4. Dla instalacji „dla wszystkich”: `%ProgramData%\TeacherPlay\` oraz `%APPDATA%\TeacherPlay` **każdego profilu** na komputerze (lista profili z `HKLM\...\ProfileList`; deinstalator działa wtedy z uprawnieniami administratora).
+5. Skróty: pulpit (użytkownika i publiczny), menu Start, przypięcia nie są tworzone przez program.
+6. Rejestr: `HKCU\Software\TeacherPlay` (i `HKLM\Software\TeacherPlay` dla wszystkich), wpis w „Programy i funkcje”, ewentualne skojarzenia plików i wpisy „Otwórz za pomocą” (`HKCU\Software\Classes\TeacherPlay.*`, `Applications\TeacherPlay.exe`), na końcu `SHChangeNotify`.
+7. Pliki deinstalatora (`unins000.exe/.dat`) usuwane po zakończeniu (standard Inno).
+
+Zasady dla programu, które ułatwiają czystą deinstalację: program nie zapisuje nic poza katalogami z listy, nie tworzy zadań harmonogramu, usług ani wpisów autostartu, nie dodaje plików do „Ostatnio używanych” Windows (bez `SHAddToRecentDocs`), a WebView/przeglądarki nie są używane. Test w Fazie 7: zrzut systemu plików i rejestru przed instalacją i po deinstalacji (np. skrypt PowerShell porównujący listy) musi być identyczny w obszarach TeacherPlay.
+
+### 4.6 Podpisywanie i publikacja (ręcznie u autora)
+`scripts/build-release.ps1` → `scripts/sign.ps1` → `scripts/publish.ps1`.
+- `sign.ps1` podpisuje kolejno `teacherplay-app.exe`, `TeacherPlay.exe` (launcher) i na końcu instalator, używając `signtool sign /fd sha256 /tr http://time.certum.pl /td sha256 /sha1 <odcisk certyfikatu>` (certyfikat Certum Open Source widoczny w magazynie Windows po zalogowaniu w SimplySign Desktop). Skrypt najpierw sprawdza, czy certyfikat jest dostępny, i prosi o zalogowanie w SimplySign, jeśli nie jest.
+- `publish.ps1` generuje `SHA256SUMS`, tworzy release na GitHub (`gh release create vX.Y.Z`) i wgrywa: instalator, zip aplikacji, `SHA256SUMS`.
+- CI na GitHub buduje i testuje, ale nie publikuje i nie podpisuje.
+
+---
+
+## 5. Interfejs: układ podstawowy (projekt autora)
+
+```
+┌──────────────────────────────────────────────────────────────────────────────┐
+│ [baner aktualizacji / informacja o nowej wersji]                         [×] │
+├──────────────────────────────────────┬───────────────────────────────────────┤
+│ Wczytane pliki          [+ Dodaj]    │ Playlisty           [Zapisz jako…]    │
+│  ▶ 01_dialog.mp3          2:41       │  • Kurs podstawowy – tydzień 1        │
+│    02_cwiczenie.m4a       4:05       │  • Kurs podstawowy – tydzień 2        │
+│    03_test.wav            1:12       │  [Importuj] [Eksportuj]               │
+├──────────────────────────────────────┴───────────────────────────────────────┤
+│ ⏮ ⏪︎początek ⏯ ⏭ │ ‑30 ‑10 ‑5 │ +5 +10 +30 │ Pomiń pauzę │ Pomiń ścieżkę │       │
+│ Tempo [1.00× ▾] │ ↶ ↷ │ Wykryj części │ Próg ciszy [──●──] min [0,5 s]        │
+├──────────────────────────────────────────────────────────────────────────────┤
+│ ███▒▒▒█████▒▒████████▒▒▒▒███▒▒█████  ← widmo, dźwięk = kolor A, pauza = B   │
+│ 4,2s 1,1s 6,0s 0,8s 9,4s  2,3s  ...  ← długości (pauza: klik = edycja, ×)   │
+├──────────────────────────────────────────────────────────────────────────────┤
+│ Linia szczegółowa: fragment 5 (9,4 s)                         [Zamknij]      │
+│ ██████████████▲█████████████▲███████████████  ▲ = znacznik „Zadanie 2a”     │
+└──────────────────────────────────────────────────────────────────────────────┘
+```
+- Zoom widma: Ctrl+kółko lub pinch na touchpadzie, przewijanie poziome: kółko/Shift+kółko lub przeciąganie.
+- Klik na widmie = przejście do miejsca. Dwuklik na fragmencie albo przycisk w menu kontekstowym = przeniesienie do linii szczegółowej.
+- W linii szczegółowej: klik = dodaj znacznik, przeciągnij = przesuń, PPM = edytuj opis/usuń.
+- Ikony przycisków + tooltipy w bieżącym języku; skrót klawiszowy widoczny w tooltipie.
+
+## 6. Dwa dodatkowe układy (wybór w Ustawienia → Wygląd)
+
+**B. „Studio” (pionowy panel boczny)**
+```
+┌───────────────┬───────────────────────────────────────────────────┐
+│ [Pliki|Playl.]│ widmo (wyższe, na całą prawą część)               │
+│  lista        │ długości pauz/fragmentów                          │
+│  (zakładki)   ├───────────────────────────────────────────────────┤
+│               │ linia szczegółowa                                 │
+│               ├───────────────────────────────────────────────────┤
+│               │ ⏮ ⏯ ⏭  ‑30 ‑10 ‑5  +5 +10 +30  Pomiń… Tempo ↶ ↷ │
+└───────────────┴───────────────────────────────────────────────────┘
+```
+Dla szerokich ekranów 16:9/16:10: więcej miejsca na widmo, pliki i playlisty w jednym panelu z zakładkami, sterowanie na dole jak w odtwarzaczach.
+
+**C. „Lekcja” (tryb prowadzenia zajęć)**
+```
+┌──────────────────────────────────────────────────────────────────┐
+│ [☰ Kurs podstawowy – tydzień 1 ▾]   03_test.wav  1:12 / 4:05     │
+├──────────────────────────────────────────────────────────────────┤
+│                 duże widmo z dużymi etykietami czasu             │
+├──────────────────────────────────────────────────────────────────┤
+│   ⏮      ⏪5     ⏯ (duży)     5⏩     ⏭      [POMIŃ PAUZĘ]        │
+└──────────────────────────────────────────────────────────────────┘
+```
+Na lekcję przy laptopie lub ekranie dotykowym: duże przyciski (min. 48 px), listy schowane w szufladzie „☰”, brak narzędzi edycji (dostępne po przełączeniu układu). Najlepiej działa z pilotem.
+
+Układ jest tylko widokiem: wszystkie trzy korzystają z tych samych danych i komponentów (`ui::layouts::{classic, studio, lesson}`).
+
+## 7. Motywy, języki, sterowanie
+
+**Motywy**: tryb Jasny / Ciemny / Systemowy × akcent: Rubin `#B0103A`, Szafir `#1F4FB0`, Szmaragd `#0F8A5F`, Ametyst `#7B3FB5`, Cytryn `#D9A400`, Onyks `#2B2B2E` (w trybie ciemnym jaśniejsze warianty). Każdy motyw definiuje: kolor fragmentu z dźwiękiem, kolor pauzy, pauzy pominiętej (kreskowana), pauzy zmienionej, znacznika, kursora odtwarzania. Kontrast tekstu ≥ 4,5:1 (test automatyczny).
+
+**Języki**: `locales/{pl,en,es,it,fr,de}/main.ftl`. Zmiana w Ustawieniach działa natychmiast, bez restartu. Test w CI: każdy klucz istnieje we wszystkich 6 plikach. Tłumaczenia robi subagent `translator`, a native-check dla ES/IT/FR/DE warto zlecić komuś znającemu język przed v1.0.
+
+### 7.1 Grafiki (Canva)
+Grafiki tworzy subagent `designer` przez konektor Canva w Claude Code (narzędzia `mcp__Canva__*`: generowanie obrazu, tworzenie projektu, eksport). Jeśli konektor nie jest połączony w sesji, Claude Code zatrzymuje się i prosi autora o połączenie Canva, zamiast rysować grafiki inną metodą.
+
+| Grafika | Format docelowy | Uwagi |
+|---|---|---|
+| Logo TeacherPlay | SVG + PNG 1024 px | Wersje: kolor, jasna, ciemna |
+| Ikona aplikacji | `app.ico` (16, 24, 32, 48, 64, 128, 256 px) | Eksport PNG 256/1024 z Canva, `.ico` składany skryptem (crate `ico`). Czytelna w 16 px |
+| Ikony przycisków (≈25 szt.) | SVG, jednokolorowe | Kolor nadaje motyw w programie, więc ikony muszą być jednobarwne na przezroczystym tle; spójny styl, siatka 24 px |
+| Grafiki instalatora | BMP: `WizardImageFile` 164×314 (+ skale 125/150/200%), `WizardSmallImageFile` 55×55 (+ skale) | Konwersja PNG → BMP skryptem |
+| Baner README / strona release | PNG 1280×640 | Też jako obraz podglądu repozytorium na GitHub |
+| Zrzuty ekranu do README | PNG | Robione z programu, nie z Canva |
+
+Zasady:
+- Najpierw 2–3 propozycje logo i stylu ikon do akceptacji autora (punkt kontrolny po Fazie 4), potem reszta w zaakceptowanym stylu.
+- Każdy projekt zapisany w Canva autora, link i data eksportu w `assets/canva-sources.md`, żeby dało się go później poprawić.
+- **Licencja:** repozytorium jest GPL, więc grafiki muszą być własne. Używamy grafik wygenerowanych przez AI w Canva i własnych kształtów. Nie używamy płatnych elementów z biblioteki Canva (Pro/premium) ani szablonów stockowych, bo licencja Canva nie pozwala ich swobodnie rozpowszechniać w otwartym repozytorium. Grafiki w `assets/` wydajemy na CC BY-SA 4.0 (informacja w `assets/LICENSE`).
+- Ikony przycisków mają być czytelne również w 16 px i w obu trybach (jasnym i ciemnym). Jeśli eksport SVG z Canva da zbyt skomplikowane ścieżki, `designer` upraszcza je (np. `usvg`/`svgcleaner`) przed dodaniem do repozytorium.
+
+**Skróty (domyślne, edytowalne)**
+
+| Akcja | Klawisz | Pilot |
+|---|---|---|
+| Play/Pause | Spacja | B / `.` / F5 |
+| Poprzednie / następne nagranie | Ctrl+← / Ctrl+→ | — |
+| Do początku nagrania | Home | — |
+| −5/−10/−30 s | ← / Shift+← / Alt+← | — |
+| +5/+10/+30 s | → / Shift+→ / Alt+→ | — |
+| Pomiń pauzę | Enter | PageDown |
+| Pomiń ścieżkę | Ctrl+Enter | — |
+| Cofnij fragment (powtórz poprzedni fragment z dźwiękiem) | Backspace | PageUp |
+| Tempo −/+ 0,25× | [ / ] | — |
+| Undo / Redo | Ctrl+Z / Ctrl+Y | — |
+| Zoom | Ctrl+kółko, Ctrl+= / Ctrl+− | — |
+
+---
+
+## 8. Fazy pracy i dobór effort subagentów
+
+Zasada: **główna sesja (Opus 5.5, effort Max) tylko planuje, dzieli zadania, przegląda wyniki i integruje.** Kod piszą subagenci z effort dobranym do zadania. Główna sesja nie czyta całych plików, które napisał subagent, tylko diff i podsumowanie.
+
+Legenda effort: **low** mechaniczne (szkielety, konfiguracja, tłumaczenia według wzorca) · **medium** typowe funkcje z jasną specyfikacją · **high** logika z wieloma przypadkami brzegowymi · **xhigh** trudne algorytmy/czas rzeczywisty/bezpieczeństwo aktualizacji · **max** tylko decyzje architektoniczne w głównej sesji.
+
+| Faza | Zadanie | Subagent | Model | Effort |
+|---|---|---|---|---|
+| **0. Szkielet** (~1 dzień) | Workspace, crate'y, CI (fmt, clippy, test, `cargo deny`), LICENSE, README | `scaffolder` | Sonnet 5.5 | low |
+| | Okno eframe z pustym układem klasycznym, motyw bazowy | `scaffolder` | Sonnet 5.5 | low |
+| **1. Audio** | Dekodowanie Symphonia + Media Foundation (WMA), test na 7 formatach | `rust-dev` | Opus 5.5 | medium |
+| | Cache widma/RMS (wielopoziomowe peaks) | `rust-dev` | Opus 5.5 | medium |
+| | Detekcja ciszy + testy na nagraniach syntetycznych | `rust-dev` | Opus 5.5 | high |
+| | Silnik odtwarzania cpal + harmonogram + time-stretch 0,25–2,0× | `audio-expert` | Opus 5.5 | xhigh |
+| | Wideo MP4: Media Foundation, kolejka klatek, synchronizacja z zegarem audio przy tempie i przeskokach | `audio-expert` | Opus 5.5 | xhigh |
+| | Panel wideo w 3 układach + przełącznik „Sam dźwięk / Dźwięk z obrazem” | `ui-dev` | Sonnet 5.5 | medium |
+| **2. Dane** | Schemat SQLite, migracje, biblioteka z hashami | `rust-dev` | Opus 5.5 | medium |
+| | Command/undo-redo, komendy złożone, zapis historii | `rust-dev` | Opus 5.5 | high |
+| | session_state: pełne przywracanie stanu | `rust-dev` | Opus 5.5 | medium |
+| | Playlisty, „Wyślij do playlisty”, import/eksport `.tpplaylist` | `rust-dev` | Sonnet 5.5 | medium |
+| **3. Interfejs** | Widget widma: rysowanie, zoom, kolory, etykiety długości, edycja pauzy, „×” | `ui-dev` | Opus 5.5 | high |
+| | Linia szczegółowa + znaczniki | `ui-dev` | Opus 5.5 | medium |
+| | Pasek sterowania, ikony SVG, tooltipy, skróty, pilot | `ui-dev` | Sonnet 5.5 | medium |
+| | Panele plików i playlist, menu kontekstowe | `ui-dev` | Sonnet 5.5 | medium |
+| | Auto-podział na części (podgląd + jedna komenda) | `rust-dev` | Opus 5.5 | high |
+| **4. Wygląd** | 3 układy, przełączanie w locie | `ui-dev` | Sonnet 5.5 | medium |
+| | 2 tryby × 6 motywów + test kontrastu | `ui-dev` | Sonnet 5.5 | low |
+| | i18n: klucze PL/EN | `ui-dev` | Sonnet 5.5 | low |
+| | Tłumaczenia ES/IT/FR/DE (program + instalator) | `translator` | Sonnet 5.5 | low |
+| | Grafiki w Canva: propozycje logo i stylu ikon, potem komplet (§7.1) | `designer` | Sonnet 5.5 | medium |
+| | Konwersja: `.ico`, BMP instalatora, uproszczenie SVG | `scaffolder` | Sonnet 5.5 | low |
+| **5. Aktualizacje** | Launcher, `current.json`, crash-fallback | `release-eng` | Opus 5.5 | high |
+| | tp-update: GitHub, SHA-256, WinVerifyTrust, atomowa podmiana | `release-eng` | Opus 5.5 | xhigh |
+| | Baner, rollback ze snapshotem, tryb „pinned” | `rust-dev` | Opus 5.5 | high |
+| **6. Instalator** | Inno Setup: 6 języków, per-user/wszyscy, ACL ProgramData, skrót bez odtwarzania | `release-eng` | Sonnet 5.5 | medium |
+| | Strona deinstalacji (własny formularz, 6 języków, tryb cichy) i czyste usuwanie, w tym profile wszystkich użytkowników | `release-eng` | Opus 5.5 | high |
+| | Sprawdzenie GitHub w limicie 3 s + przełączenie na nowszy instalator | `release-eng` | Opus 5.5 | high |
+| | Skrypty build/sign/publish (PowerShell) | `release-eng` | Sonnet 5.5 | low |
+| **7. Jakość** | Przegląd kodu całości (poprawność, bezpieczeństwo aktualizacji) | `reviewer` | Opus 5.5 | high |
+| | Testy budżetów wydajności, test „aktualizacja nie rusza danych i skrótu”, test „deinstalacja bez śladu” | `rust-dev` | Sonnet 5.5 | medium |
+| | Dokumentacja użytkownika (README w 6 językach, krótkie) | `translator` | Sonnet 5.5 | low |
+| **8. Wydanie 1.0** | Build, podpis (Mariusz), publikacja, test aktualizacji 1.0 → 1.0.1 → rollback | autor + `release-eng` | Sonnet 5.5 | low |
+
+**Punkty kontrolne dla autora** (Claude Code zatrzymuje się i czeka): po Fazie 1 (odsłuch tempa i wykrywania pauz na własnych nagraniach), po Fazie 3 (obsługa widma i pauz), po Fazie 4 (wybór układu, kolorów, logo i stylu ikon), po Fazie 6 (test instalatora na czystym Windows 10 i 11).
+
+Testy na Windows: CI GitHub Actions `windows-latest` uruchamia testy przy każdym pushu. Ręczne testy dźwięku i instalatora robi autor na swoim komputerze.
+
+---
+
+## 9. Szacunek zużycia limitu (plan Max 20x)
+
+Anthropic nie publikuje limitów w tokenach, więc poniższe liczby to szacunek, który trzeba skalibrować po Fazie 0–1 (sprawdź `/usage` w Claude Code).
+
+- Wielkość programu: ok. 17–25 tys. linii Rust (w tym ok. 2–3 tys. na wideo) + ~1,5 tys. linii instalatora i skryptów + ~6 × 400 linii tłumaczeń.
+- **Wariant oszczędny (zalecany, opisany w §10):** łącznie ok. **70–105% jednego tygodniowego limitu Max 20x** (wideo dokłada ok. 10–15 punktów, deinstalator ok. 2–3), rozłożone na **4 tygodnie po ok. 20–27% tygodnia**. Kalendarzowo ok. 4 tygodnie pracy z przeglądami autora.
+- Wariant „wszystko Opus Max w głównej sesji, bez delegowania”: szacunkowo 2–3× więcej, czyli ponad 1,5–2,5 tygodniowego limitu.
+- Najdroższe fazy: 1 (silnik audio i wideo) i 5 (aktualizacje). Razem ok. 45% całości.
+
+Jeśli po Fazie 1 zużycie przekroczy 25% tygodnia, przesuń zadania `medium` Opus na Sonnet 5.5.
+
+## 10. Strategia oszczędzania limitu
+
+1. Główna sesja deleguje i przegląda, nie pisze kodu. Effort Max zostaje tam tylko na decyzje.
+2. Subagenci dostają wąskie zadanie: pliki do zmiany, interfejs, kryteria akceptacji, polecenie testu. Nie czytają całego repo.
+3. Zadania mechaniczne (szkielet, motywy, tłumaczenia, skrypty) idą na Sonnet 5.5 z effort low.
+4. `/clear` między fazami. Postęp zapisywany w `PROGRESS.md` (checklista faz), więc nowa sesja startuje od tego pliku, a nie od historii rozmowy.
+5. Testy uruchamiane selektywnie (`cargo test -p <crate> <nazwa>`), pełne testy tylko na koniec fazy.
+6. Bez równoległych „rojów” agentów. Maksymalnie 2 subagentów naraz i tylko na niezależnych crate'ach.
+7. Jedna faza na jedną sesję pracy. Przerwy na przegląd autora to naturalne „resety” kontekstu.
+
+---
+
+## 11. Pliki do utworzenia w repozytorium
+
+### CLAUDE.md
+```markdown
+# TeacherPlay — zasady pracy
+
+- Źródło prawdy: PLAN.md. Postęp: PROGRESS.md (aktualizuj po każdym zadaniu).
+- Rust stable, Windows 10/11 x64. Licencja GPL-3.0-or-later. Każda nowa zależność musi przejść `cargo deny check licenses`.
+- Główna sesja: planuje, deleguje, przegląda diff, integruje. Nie pisze dużych fragmentów kodu sama.
+- Delegowanie: ZAWSZE przez subagentów z .claude/agents. Przy każdym wywołaniu Agent ustaw parametr `effort` zgodnie z tabelą w PLAN.md §8 (low/medium/high/xhigh), niezależnie od effort Max głównej sesji. Gdy zadania nie ma w tabeli, dobierz effort według legendy w §8 i dopisz je do tabeli.
+- Maksymalnie 2 subagentów jednocześnie, tylko na rozłącznych crate'ach.
+- Przy każdym zadaniu podawaj subagentowi: pliki, interfejsy, kryteria akceptacji, komendę testu.
+- Testy selektywne podczas pracy, pełne `cargo test --workspace` na koniec fazy.
+- Nie modyfikuj ani nie usuwaj danych w %APPDATA%\TeacherPlay w testach; używaj katalogów tymczasowych.
+- Teksty UI tylko przez klucze Fluent; nowy klucz = wpis we wszystkich 6 plikach .ftl (EN jako tymczasowa wartość, potem `translator`).
+- Po każdej fazie: zatrzymaj się, podsumuj autorowi, czekaj na akceptację.
+- Grafiki generuj tylko przez Canva połączoną z Claude Code (subagent `designer`, PLAN.md §7.1).
+- Nigdy nie podpisuj i nie publikuj wydań samodzielnie; przygotuj skrypty, autor uruchamia je ręcznie.
+- Commity małe, po angielsku, Conventional Commits.
+```
+
+### .claude/agents/ (frontmatter ustawia domyślny model i effort; główna sesja może je nadpisać w wywołaniu)
+
+`scaffolder.md`
+```markdown
+---
+name: scaffolder
+description: Szkielety crate'ów, konfiguracja, CI, pliki boilerplate.
+model: sonnet
+effort: low
+---
+Twórz minimalne, kompilujące się szkielety. Bez logiki biznesowej. Zakończ `cargo check --workspace`.
+```
+
+`rust-dev.md`
+```markdown
+---
+name: rust-dev
+description: Implementacja logiki w tp-core, tp-store, tp-audio (poza silnikiem czasu rzeczywistego).
+model: opus
+effort: medium
+---
+Pisz idiomatyczny Rust z testami jednostkowymi. Zmieniaj tylko wskazane pliki. Zwróć: listę zmian, wynik testów, otwarte kwestie.
+```
+
+`audio-expert.md`
+```markdown
+---
+name: audio-expert
+description: Silnik odtwarzania czasu rzeczywistego, cpal, time-stretch, harmonogram odtwarzania.
+model: opus
+effort: xhigh
+---
+Wątek audio bez alokacji i blokad (ring buffer, komunikaty przez kanał lock-free). Mierz opóźnienie seek i przeskoku pauzy (cel < 50 ms).
+```
+
+`ui-dev.md`
+```markdown
+---
+name: ui-dev
+description: Widoki egui, widgety, układy, motywy, skróty.
+model: sonnet
+effort: medium
+---
+UI tylko w tp-app. Teksty przez klucze Fluent. Kolory tylko z motywu. Odświeżaj UI tylko przy zmianach.
+```
+
+`release-eng.md`
+```markdown
+---
+name: release-eng
+description: Launcher, aktualizacje, instalator Inno Setup, skrypty wydania.
+model: opus
+effort: high
+---
+Priorytet: dane użytkownika i skrót na pulpicie nigdy nie mogą zostać usunięte ani odtworzone. Każda podmiana plików atomowa. Weryfikuj SHA-256 i podpis przed instalacją.
+```
+
+`translator.md`
+```markdown
+---
+name: translator
+description: Tłumaczenia plików .ftl i komunikatów instalatora na ES, IT, FR, DE (i EN z PL).
+model: sonnet
+effort: low
+---
+Zachowaj klucze, zmienne i formy liczby mnogiej Fluent. Ton prosty, dla nauczycieli. Krótkie etykiety przycisków.
+```
+
+`designer.md`
+```markdown
+---
+name: designer
+description: Grafiki programu (logo, ikona, ikony przycisków, grafiki instalatora, baner) przez konektor Canva.
+model: sonnet
+effort: medium
+---
+Używaj wyłącznie narzędzi Canva (mcp__Canva__*). Gdy ich brak, zatrzymaj się i zgłoś to. Bez płatnych elementów i szablonów stockowych Canva. Ikony jednobarwne SVG, siatka 24 px, czytelne w 16 px. Zapisz link do każdego projektu w assets/canva-sources.md.
+```
+
+`reviewer.md`
+```markdown
+---
+name: reviewer
+description: Przegląd kodu pod kątem błędów, utraty danych i bezpieczeństwa aktualizacji.
+model: opus
+effort: high
+---
+Raportuj tylko konkretne błędy ze scenariuszem awarii. Nie przepisuj kodu.
+```
+
+### PROGRESS.md (start)
+```markdown
+# Postęp
+- [ ] Faza 0 – Szkielet
+- [ ] Faza 1 – Audio
+- [ ] Faza 2 – Dane
+- [ ] Faza 3 – Interfejs
+- [ ] Faza 4 – Wygląd i języki
+- [ ] Faza 5 – Aktualizacje
+- [ ] Faza 6 – Instalator
+- [ ] Faza 7 – Jakość
+- [ ] Faza 8 – Wydanie 1.0
+```
+
+---
+
+## 12. Kryteria akceptacji v1.0 (skrót)
+
+- Wszystkie 7 formatów się otwierają, WMA i MP4 również. MP4 działa w obu trybach; w trybie z obrazem obraz zgadza się z dźwiękiem (różnica ≤ 1 klatka) przy każdym tempie i po każdym przeskoku.
+- Pauzy wykryte zgodnie z suwakiem; zmiana progu przelicza segmentację < 100 ms dla 60-minutowego pliku.
+- Edycja długości pauzy, „×”, „Pomiń pauzę” i „Pomiń ścieżkę” działają w trakcie odtwarzania przy każdym tempie 0,25–2,0×.
+- Auto-podział cofany jednym Ctrl+Z albo przyciskiem ↶.
+- Zamknięcie i ponowne otwarcie programu przywraca identyczny widok.
+- Aktualizacja 1.0.0 → 1.0.1: dane, playlisty, stan widoku i skrót (ta sama pozycja na pulpicie) bez zmian. Rollback przywraca 1.0.0 z jej ustawieniami, potem przy każdym starcie widać mały tekst o nowej wersji.
+- Instalator: 6 języków, oba tryby instalacji, sprawdzenie GitHub nigdy nie trwa dłużej niż 3 s (test z zablokowaną siecią i z wolnym łączem).
+- Deinstalacja z obiema opcjami zaznaczonymi nie zostawia żadnego pliku, katalogu ani klucza rejestru TeacherPlay (także w profilach innych użytkowników przy instalacji dla wszystkich).
+- Wszystkie pliki `.exe` podpisane certyfikatem autora.

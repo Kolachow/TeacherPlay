@@ -1,0 +1,19 @@
+# Rust / Cargo (Cargo.lock is committed: this is an application)
+/target/
+**/*.rs.bk
+
+# Claude Code: local, per-user settings
+/.claude/settings.local.json
+
+# Windows / editors
+Thumbs.db
+desktop.ini
+.vs/
+.vscode/
+.idea/
+*.swp
+
+# Secrets and signing material: never commit
+.env
+*.pfx
+*.p12

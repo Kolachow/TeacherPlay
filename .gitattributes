@@ -1,0 +1,26 @@
+# LF in the repository and in working trees (same on dev machines and CI),
+# CRLF only for Windows-native script and installer formats.
+* text=auto eol=lf
+
+*.bat  text eol=crlf
+*.cmd  text eol=crlf
+*.ps1  text eol=crlf
+*.iss  text eol=crlf
+*.isl  text eol=crlf
+
+# Binary assets and test media
+*.png  binary
+*.ico  binary
+*.bmp  binary
+*.jpg  binary
+*.jpeg binary
+*.mp3  binary
+*.wav  binary
+*.ogg  binary
+*.flac binary
+*.m4a  binary
+*.aac  binary
+*.wma  binary
+*.mp4  binary
+*.zip  binary
+*.db   binary
