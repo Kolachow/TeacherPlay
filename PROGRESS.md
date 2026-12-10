@@ -49,8 +49,8 @@
 - [ ] Faza 8 – Wydanie 1.0
   - [x] Wersja 1.0.0 w repozytorium, sprawdzenia (fmt, clippy, test, deny, licencje) – notatka „Notatki Fazy 8”
   - [x] Build próbny 1.0.0, `sign.ps1 -DryRun`, `publish.ps1 -DryRun`; notatki wydania 1.0.0 i 1.0.1 (6 języków); `scripts\bump-version.ps1` dla 1.0.1; instrukcja dla autora – „Faza 8 – instrukcja dla autora”
-  - [ ] Build po commicie, podpis 1.0.0 (autor, SimplySign)
-  - [ ] Publikacja v1.0.0 na GitHub (autor)
+  - [x] Build po commicie (dcc109f), podpis 1.0.0 – koordynator na polecenie autora, SimplySign zalogowany przez autora (10.12.2026); program, launcher, deinstalator i instalator podpisane, znaczniki czasu Certum
+  - [x] Publikacja v1.0.0 na GitHub – koordynator na polecenie autora (10.12.2026, `publish.ps1`, znacznik na 377a121); wydanie „latest”, nie szkic i nie pre-release; pobrane pliki zgodne z `SHA256SUMS`, podpis pobranego instalatora ważny. Uwaga: dwie pierwsze próby `publish.ps1` przerwały chwilowe błędy API GitHub (HTTP 503, `gh auth status` raz OK, raz nie) – skrypt zatrzymał się przed utworzeniem czegokolwiek; ponowienie przeszło
   - [ ] Instalacja 1.0.0 z Eksploratora (autor)
   - [ ] Build, podpis i publikacja 1.0.1 (autor)
   - [ ] Test §12: aktualizacja 1.0.0 → 1.0.1, dane i skrót bez zmian, „Wróć…” do 1.0.0, tekst o nowej wersji przy starcie (autor)
