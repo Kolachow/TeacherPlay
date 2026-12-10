@@ -102,16 +102,100 @@ pub struct Metrics {
 }
 
 impl Default for Metrics {
+    /// Wymiary makiety A (README makiet: pola 4, części/karty wewnętrzne 6, pigułki).
     fn default() -> Self {
         Self {
-            corner: 3.0,
-            card_corner: 4.0,
-            pill_corner: 8.0,
-            gap: 4.0,
-            pad: 4.0,
-            ruler_height: 18.0,
+            corner: 4.0,
+            card_corner: 6.0,
+            pill_corner: 10.0,
+            gap: 6.0,
+            pad: 7.0,
+            ruler_height: 22.0,
             caption_height: 18.0,
             selection_stroke: 2.0,
+        }
+    }
+}
+
+/// Tokeny powierzchni makiety A „Fluent Jasny” (design/proposals/v1.1/README.md): tło
+/// okna, karty, przyciski, akcent i tekst. Wersja jasna szafirowa = wartości z makiety;
+/// ciemna i pozostałe akcenty wyprowadzone tymi samymi regułami ([`Surface::new`]).
+/// Widgety czytają je przez [`crate::style::surface`] (zapisane w kontekście egui przez
+/// [`Theme::apply`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Surface {
+    /// Tło okna („mica”), widoczne między kartami.
+    pub window: Color32,
+    /// Karta / panel i jej obrys.
+    pub card: Color32,
+    pub card_stroke: Color32,
+    /// Kolor cieni kart (z alfą).
+    pub shadow: Color32,
+    /// Akcent motywu (przycisk główny, PLAY, suwaki, zaznaczenie) i tekst/ikona na nim.
+    pub accent: Color32,
+    pub on_accent: Color32,
+    /// Jasne tło akcentu: wiersz zaznaczony, pigułka wartości tempa, przycisk włączony.
+    pub accent_soft: Color32,
+    /// Tekst w kolorze akcentu na karcie i na [`Self::accent_soft`] (odnośniki, wartości).
+    pub accent_text: Color32,
+    /// Tekst główny i pomocniczy.
+    pub text: Color32,
+    pub text_weak: Color32,
+    /// Przycisk drugorzędny: tło, obrys, najechanie, wciśnięcie.
+    pub button: Color32,
+    pub button_stroke: Color32,
+    pub button_hover: Color32,
+    pub button_active: Color32,
+    /// Pole tekstowe.
+    pub field: Color32,
+    /// Ścieżka suwaka (niewypełniona część).
+    pub rail: Color32,
+    /// Teksty błędu i ostrzeżenia.
+    pub error: Color32,
+    pub warn: Color32,
+}
+
+/// `fg` przyciemniony (na jasnym tle) albo rozjaśniony (na ciemnym), aż kontrast ze
+/// wszystkimi `bgs` wyniesie co najmniej `min` (np. akcent cytrynowy jako tekst).
+fn ensure_contrast(fg: Color32, bgs: &[Color32], min: f64, dark: bool) -> Color32 {
+    let target = if dark { Color32::WHITE } else { Color32::BLACK };
+    (0..=20)
+        .map(|i| mix(fg, target, i as f32 * 0.05))
+        .find(|c| bgs.iter().all(|bg| contrast(*c, *bg) >= min))
+        .unwrap_or(target)
+}
+
+impl Surface {
+    pub fn new(mode: Mode, accent: Accent) -> Self {
+        let dark = mode.resolve(None) == Mode::Dark;
+        let n = |l: u32, d: u32| rgb_color(if dark { d } else { l });
+        let card = n(0xFFFFFF, 0x2B2B2D);
+        let window = n(0xF3F3F3, 0x1F1F21);
+        let accent_color = accent.color(mode.resolve(None));
+        let accent_soft = mix(card, accent_color, if dark { 0.14 } else { 0.11 });
+        Self {
+            window,
+            card,
+            card_stroke: n(0xE3E3E6, 0x3A3A3E),
+            shadow: if dark {
+                Color32::from_black_alpha(70)
+            } else {
+                Color32::from_black_alpha(18)
+            },
+            accent: accent_color,
+            on_accent: on_color(accent_color),
+            accent_soft,
+            accent_text: ensure_contrast(accent_color, &[card, window, accent_soft], 4.5, dark),
+            text: n(0x1B1B1F, 0xF2F2F4),
+            text_weak: n(0x5F6368, 0xB0B2B8),
+            button: n(0xF5F6F8, 0x343438),
+            button_stroke: n(0xDADCE0, 0x4A4A50),
+            button_hover: n(0xECEEF1, 0x3D3D42),
+            button_active: n(0xE2E5EA, 0x46464C),
+            field: n(0xFFFFFF, 0x1E1E20),
+            rail: n(0xDADCE0, 0x4A4A50),
+            error: n(0xC42B1C, 0xFF99A4),
+            warn: n(0x9D5D00, 0xFCE100),
         }
     }
 }
@@ -318,6 +402,8 @@ pub struct Theme {
     pub waveform: WaveformColors,
     /// Promienie i odstępy własnych widgetów.
     pub metrics: Metrics,
+    /// Tokeny powierzchni makiety A (karty, przyciski, akcent).
+    pub surface: Surface,
 }
 
 impl Theme {
@@ -350,8 +436,9 @@ impl Theme {
             Accent::Citrine
         };
         let n = |l: u32, d: u32| if light { c(l) } else { c(d) };
-        let background = n(0xFAFBFD, 0x1B1D22);
-        let label = n(0x2B2B2E, 0xE6E8EC);
+        let surface = Surface::new(mode, accent);
+        let background = n(0xFAFAFB, 0x232428);
+        let label = surface.text;
         let waveform = WaveformColors {
             background,
             axis: n(0xD5DAE3, 0x3A3F4A),
@@ -366,10 +453,10 @@ impl Theme {
                 0.35,
             ),
             pause: n(0x6B7384, 0x9AA3B5),
-            pause_band: n(0xE9ECF2, 0x262A31),
+            pause_band: n(0xEDEFF3, 0x2E3036),
             pause_modified_band: n(0xFBEBC8, 0x3D3420),
             pause_skipped_hatch: n(0x7E8594, 0x6B7384),
-            pause_skipped_band: n(0xF2F3F6, 0x202328),
+            pause_skipped_band: n(0xF4F5F7, 0x1E1F23),
             marker,
             cursor,
             hover: mix(background, sound, 0.15),
@@ -381,7 +468,7 @@ impl Theme {
             skip_button_active_fg: on_color(cursor),
             edit_error: n(0xC41E1E, 0xFF6B6B),
             detail_highlight: marker,
-            marker_label_bg: n(0xFFFFFF, 0x2A2E36),
+            marker_label_bg: surface.card,
             marker_label_fg: label,
             marker_active: cursor,
             part_preview: part_a.color(mode),
@@ -390,7 +477,7 @@ impl Theme {
             selection_stroke: sound,
             selection_label_bg: sound,
             selection_label_fg: on_color(sound),
-            ruler_bg: n(0xF1F3F7, 0x22252B),
+            ruler_bg: n(0xF5F5F7, 0x2B2B2D),
             ruler_tick: n(0x737985, 0x7A8190),
             ruler_text: n(0x5F6571, 0xA3A9B4),
             start_marker: start.color(mode),
@@ -405,41 +492,96 @@ impl Theme {
                 )
                 .collect(),
         };
-        let panel = n(0xF8F8F8, 0x1B1B1B);
         Self {
             preference: mode,
             mode,
             accent,
             dark: !light,
-            panel,
-            text: n(0x2B2B2E, 0xE6E8EC),
-            text_weak: n(0x5F6571, 0xA3A9B4),
-            selection_bg: sound,
-            selection_fg: on_color(sound),
+            panel: surface.window,
+            text: surface.text,
+            text_weak: surface.text_weak,
+            selection_bg: surface.accent,
+            selection_fg: surface.on_accent,
             waveform,
             metrics: Metrics::default(),
+            surface,
         }
     }
 
-    /// Ustawia wygląd egui zgodny z motywem.
+    /// Ustawia wygląd egui zgodny z motywem: kolory, promienie i cienie (makieta A),
+    /// odstępy i rozmiary pisma ([`crate::style::apply_style`]), tokeny dla widgetów.
     pub fn apply(&self, ctx: &egui::Context) {
-        ctx.set_visuals(self.visuals());
+        let visuals = self.visuals();
+        ctx.all_styles_mut(|style| {
+            style.visuals = visuals.clone();
+            crate::style::apply_style(style);
+        });
+        crate::style::set_surface(ctx, self.surface);
     }
 
     /// Wygląd egui dla motywu (bez kontekstu – do testów).
     pub fn visuals(&self) -> egui::Visuals {
+        use egui::{CornerRadius, Shadow, Stroke};
+        let s = &self.surface;
         let mut v = if self.dark {
             egui::Visuals::dark()
         } else {
             egui::Visuals::light()
         };
-        v.panel_fill = self.panel;
-        v.window_fill = self.panel;
-        v.override_text_color = Some(self.text);
-        v.weak_text_color = Some(self.text_weak);
-        v.hyperlink_color = self.selection_bg;
-        v.selection.bg_fill = self.selection_bg;
-        v.selection.stroke = egui::Stroke::new(1.0, self.selection_fg);
+        v.panel_fill = s.window;
+        v.window_fill = s.card;
+        v.window_stroke = Stroke::new(1.0, s.card_stroke);
+        v.window_corner_radius = CornerRadius::same(crate::style::CARD_RADIUS as u8);
+        v.menu_corner_radius = CornerRadius::same(crate::style::BUTTON_RADIUS as u8);
+        v.window_shadow = Shadow {
+            offset: [0, 8],
+            blur: 24,
+            spread: 0,
+            color: s.shadow.gamma_multiply(2.0),
+        };
+        v.popup_shadow = Shadow {
+            offset: [0, 4],
+            blur: 12,
+            spread: 0,
+            color: s.shadow.gamma_multiply(1.5),
+        };
+        v.extreme_bg_color = s.field;
+        v.text_edit_bg_color = Some(s.field);
+        v.faint_bg_color = mix(s.card, s.text, 0.03);
+        // Bez `override_text_color`: tekst z kolorów widżetów (zaznaczone etykiety i zakładki
+        // dostają kolor `selection.stroke`, czyli tekst na akcencie).
+        v.override_text_color = None;
+        v.weak_text_color = Some(s.text_weak);
+        v.hyperlink_color = s.accent_text;
+        v.error_fg_color = s.error;
+        v.warn_fg_color = s.warn;
+        v.selection.bg_fill = s.accent;
+        v.selection.stroke = Stroke::new(1.0, s.on_accent);
+        v.slider_trailing_fill = true;
+        let button = CornerRadius::same(crate::style::BUTTON_RADIUS as u8);
+        let w = &mut v.widgets;
+        w.noninteractive.bg_fill = s.card;
+        w.noninteractive.weak_bg_fill = s.card;
+        w.noninteractive.bg_stroke = Stroke::new(1.0, s.card_stroke);
+        w.noninteractive.fg_stroke = Stroke::new(1.0, s.text);
+        w.noninteractive.corner_radius = button;
+        for (ws, fill, stroke) in [
+            (&mut w.inactive, s.button, s.button_stroke),
+            (
+                &mut w.hovered,
+                s.button_hover,
+                mix(s.button_stroke, s.text, 0.25),
+            ),
+            (&mut w.active, s.button_active, s.accent),
+            (&mut w.open, s.button_active, s.button_stroke),
+        ] {
+            ws.bg_fill = fill;
+            ws.weak_bg_fill = fill;
+            ws.bg_stroke = Stroke::new(1.0, stroke);
+            ws.fg_stroke = Stroke::new(1.0, s.text);
+            ws.corner_radius = button;
+            ws.expansion = 0.0;
+        }
         v
     }
 }
@@ -667,6 +809,37 @@ mod tests {
                     w.background,
                     GRAPHIC,
                 );
+            }
+            // Powierzchnie makiety A: karty, przyciski, akcent, wiersz zaznaczony.
+            let s = &t.surface;
+            for (name, fg, bg) in [
+                ("tekst/karta", s.text, s.card),
+                ("tekst przygaszony/karta", s.text_weak, s.card),
+                ("tekst przygaszony/okno", s.text_weak, s.window),
+                ("tekst/okno", s.text, s.window),
+                ("tekst/przycisk", s.text, s.button),
+                ("tekst/przycisk hover", s.text, s.button_hover),
+                ("tekst/przycisk wciśnięty", s.text, s.button_active),
+                ("tekst/wiersz zaznaczony", s.text, s.accent_soft),
+                ("przygaszony/wiersz zaznaczony", s.text_weak, s.accent_soft),
+                ("akcent jako tekst/karta", s.accent_text, s.card),
+                ("akcent jako tekst/okno", s.accent_text, s.window),
+                ("akcent jako tekst/wiersz", s.accent_text, s.accent_soft),
+                ("tekst na akcencie", s.on_accent, s.accent),
+                ("tekst/pole", s.text, s.field),
+                ("błąd/karta", s.error, s.card),
+                ("błąd/okno", s.error, s.window),
+                ("ostrzeżenie/karta", s.warn, s.card),
+                ("ostrzeżenie/okno", s.warn, s.window),
+                ("tekst/karta okna", v.text_color(), v.window_fill),
+            ] {
+                check(&mut e, &t, name, fg, bg, TEXT);
+            }
+            for (name, fg, bg) in [
+                ("akcent (PLAY, suwak)/karta", s.accent, s.card),
+                ("akcent/wiersz zaznaczony", s.accent, s.accent_soft),
+            ] {
+                check(&mut e, &t, name, fg, bg, GRAPHIC);
             }
             for (i, &p) in w.marker_palette.iter().enumerate() {
                 check(

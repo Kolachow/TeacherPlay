@@ -79,6 +79,7 @@ impl DetailListsPanel<'_> {
             label: i18n.tr("dl-save"),
             tip: i18n.tr("dl-save-tip"),
             enabled: self.editable && self.can_save && !self.busy,
+            ..Default::default()
         };
         let actions = if self.editable {
             vec![save]
@@ -88,11 +89,11 @@ impl DetailListsPanel<'_> {
         if panel_header(ui, &i18n.tr("dl-title"), &actions).is_some() {
             events.push(DetailListsEvent::Save);
         }
-        ui.separator();
         let drag_id = ui.scope_id().with("tp-detail-lists-drag");
         egui::ScrollArea::vertical()
             .id_salt("tp-detail-lists-scroll")
             .auto_shrink([false, false])
+            .min_scrolled_height(0.0)
             .show(ui, |ui| {
                 if self.rows.is_empty() {
                     ui.add(
@@ -119,7 +120,7 @@ impl DetailListsPanel<'_> {
         let i18n = self.i18n;
         let m = self.metrics;
         let selected = self.selected == Some(row.id);
-        let height = ui.text_style_height(&TextStyle::Body) + 2.0 * m.pad;
+        let height = super::view::row_height(ui);
         let sense = if self.editable {
             Sense::click_and_drag()
         } else {
@@ -129,29 +130,15 @@ impl DetailListsPanel<'_> {
         if ui.is_rect_visible(rect) {
             let font = TextStyle::Body.resolve(ui.style());
             let visuals = ui.visuals();
-            if selected {
-                ui.painter()
-                    .rect_filled(rect, m.corner, visuals.selection.bg_fill);
-            } else if response.hovered() {
-                ui.painter()
-                    .rect_filled(rect, m.corner, visuals.widgets.hovered.weak_bg_fill);
-            }
-            let color = if selected {
-                visuals.selection.stroke.color
-            } else {
-                visuals.text_color()
-            };
-            let weak = if selected {
-                color
-            } else {
-                visuals.weak_text_color()
-            };
+            crate::style::paint_row(ui, rect, selected, response.hovered());
+            let color = visuals.text_color();
+            let weak = visuals.weak_text_color();
             let count = ui
                 .painter()
                 .layout_no_wrap(row.parts.to_string(), font.clone(), weak);
             let count_x = rect.right() - m.pad - count.size().x;
             let name_rect = Rect::from_min_max(
-                pos2(rect.left() + m.pad, rect.top()),
+                pos2(rect.left() + m.pad + 4.0, rect.top()),
                 pos2(count_x - m.pad, rect.bottom()),
             );
             let mut job = egui::text::LayoutJob::single_section(
@@ -272,7 +259,7 @@ impl DetailListsPanel<'_> {
                 ui.painter().hline(
                     first.x_range(),
                     y,
-                    Stroke::new(2.0, ui.visuals().selection.stroke.color),
+                    Stroke::new(2.0, ui.visuals().selection.bg_fill),
                 );
                 ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
             }

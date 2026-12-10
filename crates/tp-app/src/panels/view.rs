@@ -8,7 +8,9 @@ use tp_store::{DetailListId, FileRef, PlaylistId, PlaylistRecord};
 
 use super::files::{file_menu_state, format_clock, FileRow};
 use super::playlists::playlist_menu_state;
+use crate::controls::icons::Icon;
 use crate::layout_view::{panel_header, HeaderAction};
+use crate::style;
 
 /// Dokąd wysłać plik.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -40,7 +42,14 @@ pub enum PlaylistsEvent {
     Delete(PlaylistId),
 }
 
-const ROW_PAD: f32 = 4.0;
+const ROW_PAD: f32 = 8.0;
+/// Kolumna ikony wiersza (odtwarzane nagranie, playlista).
+const ROW_ICON: f32 = 24.0;
+
+/// Wysokość wiersza listy: 32 pt z makiety, więcej przy większym piśmie.
+pub(crate) fn row_height(ui: &Ui) -> f32 {
+    (ui.text_style_height(&TextStyle::Body) + 12.0).max(style::ROW_HEIGHT)
+}
 
 /// Lewy panel: lista wczytanych plików.
 pub struct FilesPanel<'a> {
@@ -60,19 +69,23 @@ impl FilesPanel<'_> {
             label: i18n.tr("pnl-add"),
             tip: i18n.tr("pnl-add-tip"),
             enabled: !self.busy,
+            // Napis ma już „+” (klucz `pnl-add`), więc bez ikony.
+            primary: true,
+            icon: None,
         };
         if panel_header(ui, &i18n.tr("pnl-files-title"), &[add]).is_some() {
             events.push(FilesEvent::Add);
         }
-        ui.separator();
         if self.rows.is_empty() {
             egui::ScrollArea::vertical()
                 .auto_shrink([false, false])
+                .min_scrolled_height(0.0)
                 .show(ui, |ui| ui.weak(i18n.tr("pnl-files-empty")));
             return events;
         }
         egui::ScrollArea::vertical()
             .auto_shrink([false, false])
+            .min_scrolled_height(0.0)
             .show(ui, |ui| {
                 for (index, row) in self.rows.iter().enumerate() {
                     self.row(ui, index, row, &mut events);
@@ -83,25 +96,24 @@ impl FilesPanel<'_> {
 
     fn row(&self, ui: &mut Ui, index: usize, row: &FileRow, events: &mut Vec<FilesEvent>) {
         let font = TextStyle::Body.resolve(ui.style());
-        let height = ui.text_style_height(&TextStyle::Body) + 2.0 * ROW_PAD;
+        let height = row_height(ui);
         let (rect, response) =
             ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::click());
         let current = self.current == Some(row.file);
         if ui.is_rect_visible(rect) {
             let visuals = ui.visuals();
-            if current {
-                ui.painter()
-                    .rect_filled(rect, 3.0, visuals.selection.bg_fill);
-            } else if response.hovered() {
-                ui.painter()
-                    .rect_filled(rect, 3.0, visuals.widgets.hovered.weak_bg_fill);
-            }
-            let text_color = if current {
-                visuals.selection.stroke.color
-            } else {
-                visuals.text_color()
-            };
+            style::paint_row(ui, rect, current, response.hovered());
+            let s = style::surface(ui.ctx());
+            let text_color = visuals.text_color();
             let weak = visuals.weak_text_color();
+            // Nagranie otwarte: ikona odtwarzania w kolorze akcentu (makieta A).
+            if current {
+                let icon = egui::Rect::from_center_size(
+                    egui::pos2(rect.left() + ROW_ICON / 2.0 + 4.0, rect.center().y),
+                    vec2(14.0, 14.0),
+                );
+                Icon::Play.image(14.0).tint(s.accent).paint_at(ui, icon);
+            }
             let time = ui.painter().layout_no_wrap(
                 format_clock(row.duration_ms),
                 font.clone(),
@@ -110,12 +122,15 @@ impl FilesPanel<'_> {
             let time_x = rect.right() - ROW_PAD - time.size().x;
             let time_pos = egui::pos2(time_x, rect.center().y - time.size().y / 2.0);
             let name_rect = egui::Rect::from_min_max(
-                egui::pos2(rect.left() + ROW_PAD, rect.top()),
+                egui::pos2(rect.left() + ROW_ICON + 4.0, rect.top()),
                 egui::pos2(time_x - ROW_PAD, rect.bottom()),
             );
-            let name = ui
-                .painter()
-                .layout_no_wrap(row.name.clone(), font.clone(), text_color);
+            let name = if current {
+                style::strong_galley(ui, row.name.clone(), font.clone(), text_color)
+            } else {
+                ui.painter()
+                    .layout_no_wrap(row.name.clone(), font.clone(), text_color)
+            };
             let name_pos = egui::pos2(name_rect.left(), rect.center().y - name.size().y / 2.0);
             ui.painter()
                 .with_clip_rect(name_rect)
@@ -239,16 +254,19 @@ impl PlaylistsPanel<'_> {
             label: i18n.tr("pnl-save-as"),
             tip: i18n.tr("pnl-save-as-tip"),
             enabled: !self.busy && self.has_files,
+            ..Default::default()
         };
         let import = HeaderAction {
             label: i18n.tr("pnl-import"),
             tip: i18n.tr("pnl-import-tip"),
             enabled: !self.busy,
+            ..Default::default()
         };
         let export = HeaderAction {
             label: i18n.tr("pnl-export"),
             tip: i18n.tr("pnl-export-tip"),
             enabled: !self.busy && exportable.is_some(),
+            ..Default::default()
         };
         let push = |events: &mut Vec<PlaylistsEvent>, i: usize| match i {
             0 => events.push(PlaylistsEvent::SaveAs),
@@ -278,7 +296,6 @@ impl PlaylistsPanel<'_> {
         if let Some(i) = panel_header(ui, &i18n.tr("pnl-playlists-title"), &header) {
             push(&mut events, i);
         }
-        ui.separator();
         let list_h = if compact {
             ui.available_height()
         } else {
@@ -286,6 +303,7 @@ impl PlaylistsPanel<'_> {
         };
         egui::ScrollArea::vertical()
             .auto_shrink([false, false])
+            .min_scrolled_height(0.0)
             .max_height(list_h)
             .show(ui, |ui| {
                 if self.rows.is_empty() {
@@ -327,38 +345,38 @@ impl PlaylistsPanel<'_> {
     ) {
         let i18n = self.i18n;
         let is_open = self.open == Some(row.id);
-        let height = ui.text_style_height(&TextStyle::Body) + 2.0 * ROW_PAD;
+        let height = row_height(ui);
         let (rect, response) =
             ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::click());
         if ui.is_rect_visible(rect) {
             let font = TextStyle::Body.resolve(ui.style());
             let visuals = ui.visuals();
-            if is_open {
-                ui.painter()
-                    .rect_filled(rect, 3.0, visuals.selection.bg_fill);
-            } else if response.hovered() {
-                ui.painter()
-                    .rect_filled(rect, 3.0, visuals.widgets.hovered.weak_bg_fill);
-            }
-            let color = if is_open {
-                visuals.selection.stroke.color
-            } else {
-                visuals.text_color()
-            };
-            let weak = if is_open {
-                color
-            } else {
-                visuals.weak_text_color()
-            };
+            style::paint_row(ui, rect, is_open, response.hovered());
+            let s = style::surface(ui.ctx());
+            let color = visuals.text_color();
+            let weak = visuals.weak_text_color();
+            // Ikona listy (makieta A): akcent dla otwartej playlisty.
+            let icon = egui::Rect::from_center_size(
+                egui::pos2(rect.left() + ROW_ICON / 2.0 + 4.0, rect.center().y),
+                vec2(16.0, 16.0),
+            );
+            Icon::Menu
+                .image(16.0)
+                .tint(if is_open { s.accent } else { weak })
+                .paint_at(ui, icon);
             let count = ui
                 .painter()
                 .layout_no_wrap(row.item_count.to_string(), font.clone(), weak);
             let count_x = rect.right() - ROW_PAD - count.size().x;
             let name_rect = egui::Rect::from_min_max(
-                egui::pos2(rect.left() + ROW_PAD, rect.top()),
+                egui::pos2(rect.left() + ROW_ICON + 4.0, rect.top()),
                 egui::pos2(count_x - ROW_PAD, rect.bottom()),
             );
-            let name = ui.painter().layout_no_wrap(row.name.clone(), font, color);
+            let name = if is_open {
+                style::strong_galley(ui, row.name.clone(), font, color)
+            } else {
+                ui.painter().layout_no_wrap(row.name.clone(), font, color)
+            };
             let name_pos = egui::pos2(name_rect.left(), rect.center().y - name.size().y / 2.0);
             ui.painter()
                 .with_clip_rect(name_rect)

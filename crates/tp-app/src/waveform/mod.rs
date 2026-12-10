@@ -31,7 +31,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use eframe::egui::{
-    self, pos2, vec2, Color32, CursorIcon, Galley, Key, Mesh, PointerButton, Rect, Response, Sense,
+    self, pos2, vec2, Color32, CursorIcon, Galley, Key, PointerButton, Rect, Response, Sense,
     Shape, Stroke, TextStyle, Ui, UiBuilder,
 };
 use tp_audio::Bucket;
@@ -73,6 +73,9 @@ const FOLLOW_PAUSE_SECS: f64 = 3.0;
 const FOLLOW_LEAD: f64 = 0.1;
 /// Krok zoomu dla [`WaveformState::zoom_in`] / [`WaveformState::zoom_out`] (Ctrl+= / Ctrl+−).
 pub const ZOOM_STEP: f64 = 1.5;
+/// Odstęp słupków przebiegu (pt) i część odstępu zajęta przez słupek (makieta A).
+const BAR_PITCH: f32 = 4.0;
+const BAR_FILL: f32 = 0.55;
 
 /// Znacznik pokazywany na widmie jako cienka kreska.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -745,7 +748,8 @@ impl<'a> Waveform<'a> {
         let segs = data.segments();
         let ppp = ui.ctx().pixels_per_point();
         let px = 1.0 / ppp;
-        painter.rect_filled(wave, 0.0, c.background);
+        let m = self.metrics;
+        painter.rect_filled(wave, m.corner, c.background);
         // Pasma zaznaczonych elementów w widoku (liczone raz – cache przebiegu niżej).
         let selected_bands: Vec<Rect> = selected
             .iter()
@@ -770,14 +774,15 @@ impl<'a> Waveform<'a> {
                 SegmentState::PauseSkipped => c.pause_skipped_band,
                 _ => c.pause_band,
             };
-            painter.rect_filled(band, 0.0, color);
+            // Pauza jako jasne zaokrąglone pole (makieta A).
+            painter.rect_filled(band.shrink2(vec2(0.0, 2.0)), m.corner, color);
             if seg.state == SegmentState::PauseSkipped && band.width() >= 3.0 {
                 hatch(painter, band, c.pause_skipped_hatch);
             }
         }
         // Zaznaczone części i pauzy: tło pod przebiegiem.
         for band in &selected_bands {
-            painter.rect_filled(*band, 0.0, c.selection_band);
+            painter.rect_filled(*band, m.card_corner, c.selection_band);
         }
         painter.hline(wave.x_range(), wave.center().y, Stroke::new(px, c.axis));
 
@@ -792,11 +797,10 @@ impl<'a> Waveform<'a> {
             state.view.query_range(),
         );
         // …i obramowanie (sąsiednie zaznaczone elementy – jedna ramka na każdy).
-        let m = self.metrics;
         for band in &selected_bands {
             painter.rect_stroke(
                 band.shrink(m.selection_stroke / 2.0),
-                m.corner,
+                m.card_corner,
                 Stroke::new(m.selection_stroke, c.selection_stroke),
                 egui::StrokeKind::Inside,
             );
@@ -837,6 +841,8 @@ impl<'a> Waveform<'a> {
             if f >= v.start() && f <= v.end() {
                 let x = v.frame_to_x(f, wave.left(), wave.width());
                 painter.vline(x, wave.y_range(), Stroke::new(2.0, c.cursor));
+                // Główka kursora u góry przebiegu (makieta A).
+                painter.circle_filled(pos2(x, wave.top() + 4.0), 4.0, c.cursor);
             }
         }
     }
@@ -934,6 +940,16 @@ impl<'a> Waveform<'a> {
                     );
                 } else if hovered(LabelPart::Length) {
                     painter.rect_filled(slot.text.expand(2.0), 3.0, c.hover);
+                } else if seg.is_pause() {
+                    // Długość pauzy w obrysowanej „pigułce” (makieta A).
+                    let pill = slot.text.expand2(vec2(LABEL_GAP - 0.5, 1.0));
+                    painter.rect(
+                        pill,
+                        pill.height() / 2.0,
+                        c.marker_label_bg,
+                        Stroke::new(1.0, c.axis),
+                        egui::StrokeKind::Inside,
+                    );
                 }
                 let pos = pos2(
                     slot.text.min.x,
@@ -1142,8 +1158,9 @@ pub(crate) fn hatch(painter: &egui::Painter, rect: Rect, color: Color32) {
     }
 }
 
-/// Rysuje przebieg zakresu `range` (ramki źródła) w prostokącie `wave`: jedna kolumna na
-/// piksel fizyczny, kolor dźwięku/pauzy według odcinków, RMS w środku. Wspólne dla widma
+/// Rysuje przebieg zakresu `range` (ramki źródła) w prostokącie `wave`: zaokrąglone słupki
+/// co [`BAR_PITCH`] pt (wyrównane do pikseli fizycznych), kolor dźwięku/pauzy według
+/// odcinków, RMS w środku. Wspólne dla widma
 /// i linii szczegółowej (te same kolory i dane).
 /// Kolory przebiegu (dźwięk, jego RMS, pauza) – z motywu; linia szczegółowa podaje kolor
 /// nagrania.
@@ -1174,8 +1191,11 @@ pub(crate) fn paint_peaks(
     range: (u64, u64),
 ) {
     let segs = data.segments();
-    let px = 1.0 / ppp;
-    let columns = ((wave.width() * ppp).round() as usize).max(1);
+    // Słupki makiety A: stały odstęp i szerokość w pikselach fizycznych (ostre krawędzie
+    // przy 100/150/200%), zaokrąglone końce rysowane z wygładzaniem.
+    let pitch_px = (BAR_PITCH * ppp).round().max(2.0);
+    let bar_px = (pitch_px * BAR_FILL).round().clamp(1.0, pitch_px - 1.0);
+    let columns = ((wave.width() * ppp / pitch_px).floor() as usize).max(1);
     let peaks_id = data.peaks_id();
     let fresh = cache
         .as_ref()
@@ -1189,14 +1209,14 @@ pub(crate) fn paint_peaks(
         });
     }
     let buckets = &cache.as_ref().expect("cache ustawiony wyżej").buckets;
-    let col_w = wave.width() / columns as f32;
     let frames_per_col = range.1.saturating_sub(range.0) as f64 / columns as f64;
     let mid = wave.center().y;
     let half = (wave.height() / 2.0 - 1.0).max(1.0);
+    let bar_w = bar_px / ppp;
+    let radius = bar_w / 2.0;
+    let left_px = (wave.left() * ppp).round() + ((pitch_px - bar_px) / 2.0).floor();
     let gain = data.gain();
-    let mut mesh = Mesh::default();
-    mesh.reserve_triangles(columns * 4);
-    mesh.reserve_vertices(columns * 8);
+    let mut shapes = Vec::with_capacity(columns * 2);
     let first = data.visible_range(range.0 as f64, range.1 as f64).start;
     let mut j = first.min(segs.len().saturating_sub(1));
     for (col, b) in buckets.iter().enumerate() {
@@ -1205,30 +1225,24 @@ pub(crate) fn paint_peaks(
             j += 1;
         }
         let is_pause = segs.get(j).is_some_and(|s| s.is_pause());
-        let x = wave.left() + col as f32 * col_w;
+        let x = (left_px + col as f32 * pitch_px) / ppp;
         let hi = (b.max * gain).clamp(-1.0, 1.0);
         let lo = (b.min * gain).clamp(-1.0, 1.0);
-        let mut top = mid - hi * half;
-        let mut bottom = mid - lo * half;
-        if bottom - top < px {
-            let m = (top + bottom) / 2.0;
-            top = m - px / 2.0;
-            bottom = m + px / 2.0;
-        }
+        // Słupek symetryczny względem osi (połowa rozpiętości szczytów), nie niższy niż
+        // kropka o średnicy szerokości słupka.
+        let amp = ((hi - lo) / 2.0).max(0.0) * half;
+        let bar = |a: f32| {
+            let a = a.max(radius);
+            Rect::from_min_max(pos2(x, mid - a), pos2(x + bar_w, mid + a))
+        };
         let color = if is_pause { c.pause } else { c.sound };
-        mesh.add_colored_rect(
-            Rect::from_min_max(pos2(x, top), pos2(x + col_w, bottom)),
-            color,
-        );
+        shapes.push(Shape::rect_filled(bar(amp), radius, color));
         if !is_pause && b.rms > 0.0 {
             let r = (b.rms * gain).min(1.0) * half;
-            if r >= px {
-                mesh.add_colored_rect(
-                    Rect::from_min_max(pos2(x, mid - r), pos2(x + col_w, mid + r)),
-                    c.sound_rms,
-                );
+            if r >= 2.0 * radius {
+                shapes.push(Shape::rect_filled(bar(r.min(amp)), radius, c.sound_rms));
             }
         }
     }
-    painter.add(Shape::mesh(mesh));
+    painter.extend(shapes);
 }

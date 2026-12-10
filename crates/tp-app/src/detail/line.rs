@@ -153,11 +153,13 @@ impl DetailLineView<'_> {
                 label: i18n.tr("detail-clear"),
                 tip: i18n.tr("detail-clear-tip"),
                 enabled: !self.parts.is_empty(),
+                ..Default::default()
             },
             HeaderAction {
                 label: i18n.tr("detail-close"),
                 tip: i18n.tr("detail-close-tip"),
                 enabled: true,
+                ..Default::default()
             },
         ];
         match panel_header(ui, &self.title, &actions) {
@@ -165,8 +167,9 @@ impl DetailLineView<'_> {
             Some(_) => events.push(LineEvent::Close),
             None => {}
         }
-        let m = self.metrics;
-        let height = ui.available_height().max(2.0 * m.caption_height + MIN_BAND);
+        // Przy bardzo niskim panelu sam pasek części (bez podpisów), żeby nic nie wyszło
+        // poza kartę; podpisy wracają, gdy jest na nie miejsce.
+        let height = ui.available_height().max(MIN_BAND);
         let avail = ui.available_width().max(50.0);
         let lens: Vec<u64> = self.parts.iter().map(|p| p.len_ms).collect();
         let gaps: Vec<u32> = self.parts.iter().map(|p| p.gap_ms).collect();
@@ -202,11 +205,13 @@ impl DetailLineView<'_> {
         let m = self.metrics;
         let (rect, response) =
             ui.allocate_exact_size(vec2(content_w, height), Sense::click_and_drag());
-        let caption_row = Rect::from_min_size(rect.min, vec2(rect.width(), m.caption_height));
-        let gap_row = Rect::from_min_max(
-            pos2(rect.left(), rect.bottom() - m.caption_height),
-            rect.max,
-        );
+        let cap_h = if height >= 2.0 * m.caption_height + MIN_BAND {
+            m.caption_height
+        } else {
+            0.0
+        };
+        let caption_row = Rect::from_min_size(rect.min, vec2(rect.width(), cap_h));
+        let gap_row = Rect::from_min_max(pos2(rect.left(), rect.bottom() - cap_h), rect.max);
         let band = Rect::from_min_max(
             pos2(rect.left(), caption_row.bottom() + m.gap / 2.0),
             pos2(rect.right(), gap_row.top() - m.gap / 2.0),
@@ -368,20 +373,23 @@ impl DetailLineView<'_> {
             }
             // Podpis nad częścią: kropka w kolorze nagrania i tekst skracany „…”.
             let (x0, x1) = abs(slot);
+            let captions = cap_h > 0.0;
             let dot_r = 4.0;
             let cy = caption_row.center().y;
             let text_x = x0 + 2.0 * dot_r + m.gap;
             let max_w = x1 - text_x - m.gap;
-            painter.circle_filled(
-                pos2(x0 + dot_r + 1.0, cy),
-                dot_r,
-                if part.missing {
-                    c.label_weak
-                } else {
-                    part.color
-                },
-            );
-            if max_w > 12.0 {
+            if captions {
+                painter.circle_filled(
+                    pos2(x0 + dot_r + 1.0, cy),
+                    dot_r,
+                    if part.missing {
+                        c.label_weak
+                    } else {
+                        part.color
+                    },
+                );
+            }
+            if captions && max_w > 12.0 {
                 let color = if part.missing { c.label_weak } else { c.label };
                 let g = elided(&painter, part.caption.clone(), small.clone(), color, max_w);
                 painter.galley(pos2(text_x, cy - g.size().y / 2.0), g, color);
@@ -389,7 +397,7 @@ impl DetailLineView<'_> {
             // Przerwa za częścią: długość pod spodem (klik = edycja).
             if let Some((g0, g1)) = slot.gap {
                 let editing = state.gap_editor.as_ref().is_some_and(|e| e.id == part.id);
-                if !editing {
+                if !editing && captions {
                     let text = self.duration_text(u64::from(part.gap_ms), sep);
                     let g = painter.layout_no_wrap(text, small.clone(), c.label_weak);
                     let cx = rect.left() + (g0 + g1) / 2.0;

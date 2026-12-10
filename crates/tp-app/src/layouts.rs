@@ -240,6 +240,21 @@ pub fn lesson_time(position_frames: u64, duration_frames: u64, sample_rate: u32)
     format!("{} / {}", clock(pos), clock(total))
 }
 
+/// Licznik czasu paska sterowania (makieta A): pozycja z dziesiątymi częściami sekundy
+/// i długość nagrania, np. („0:16,4”, „2:41”). Separator dziesiętny z języka.
+pub fn bar_time(
+    position_frames: u64,
+    duration_frames: u64,
+    sample_rate: u32,
+    decimal: char,
+) -> (String, String) {
+    let sr = u64::from(sample_rate.max(1));
+    let pos = position_frames.min(duration_frames) * 1000 / sr;
+    let total = duration_frames * 1000 / sr;
+    let tenths = (pos % 1000) / 100;
+    (format!("{}{decimal}{tenths}", clock(pos)), clock(total))
+}
+
 fn clock(ms: u64) -> String {
     let s = ms / 1000;
     let (h, m, s) = (s / 3600, (s / 60) % 60, s % 60);

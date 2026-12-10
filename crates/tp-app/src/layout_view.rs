@@ -9,6 +9,7 @@ use tp_i18n::I18n;
 
 use crate::controls::icons::Icon;
 use crate::layouts::{plan, LayoutKind, PlanInput, Region, SideTab, Slot, LESSON_MIN_BUTTON};
+use crate::style;
 use crate::update::{banner::Banner, view as update_view, BannerEvent};
 
 /// Najmniejszy rozmiar okna (punkty egui, czyli przed skalowaniem ekranu). Przy 200%
@@ -23,6 +24,10 @@ const CENTRAL_MIN_WIDTH: f32 = 200.0;
 /// Najwęższy panel boczny (gdy okno jest bardzo małe).
 const MIN_SIDE_WIDTH: f32 = 120.0;
 
+/// Rezerwa środka w bardzo małym oknie ([`style::is_compact`]): nagłówek listy plików;
+/// sama lista przewija się w tym, co zostanie.
+const COMPACT_CENTRAL_RESERVE: f32 = 40.0;
+
 /// Ile wysokości zostawić środkowi układu (pliki i playlisty, widmo).
 fn central_reserve(kind: LayoutKind) -> f32 {
     match kind {
@@ -33,15 +38,35 @@ fn central_reserve(kind: LayoutKind) -> f32 {
 }
 
 /// Rozmiary paneli: (zmienny rozmiar, domyślny, minimalny).
+/// Rozmiary obejmują kartę (margines zewnętrzny i wewnętrzny, [`style::card_frame`]).
 pub fn panel_size(kind: LayoutKind, region: Region) -> (bool, Option<f32>, Option<f32>) {
     match (kind, region) {
-        (LayoutKind::Classic, Region::Detail) => (true, Some(140.0), Some(110.0)),
-        (LayoutKind::Classic, Region::Waveform) => (true, Some(200.0), Some(120.0)),
-        (LayoutKind::Classic, Region::Playlists) => (false, None, Some(260.0)),
-        (LayoutKind::Classic, Region::DetailLists) => (true, Some(230.0), Some(160.0)),
-        (LayoutKind::Studio, Region::Detail) => (true, Some(150.0), Some(110.0)),
-        (_, Region::SideTabs) => (true, Some(280.0), Some(220.0)),
+        (LayoutKind::Classic, Region::Detail) => (true, Some(190.0), Some(140.0)),
+        (LayoutKind::Classic, Region::Waveform) => (true, Some(280.0), Some(160.0)),
+        (LayoutKind::Classic, Region::Playlists) => (false, None, Some(300.0)),
+        (LayoutKind::Classic, Region::DetailLists) => (true, Some(270.0), Some(190.0)),
+        (LayoutKind::Studio, Region::Detail) => (true, Some(200.0), Some(140.0)),
+        (_, Region::SideTabs) => (true, Some(310.0), Some(250.0)),
         _ => (false, None, None),
+    }
+}
+
+/// Obszary rysowane na tle okna (bez karty): pasek z logo i nagłówek „Lekcji”.
+fn is_strip(region: Region) -> bool {
+    matches!(region, Region::Banner | Region::LessonHeader)
+}
+
+/// Ramka obszaru: karta (makieta A) albo pasek na tle okna. `m` – połowa odstępu kart.
+fn region_frame(region: Region, s: &crate::theme::Surface, m: f32) -> egui::Frame {
+    if is_strip(region) {
+        style::strip_frame(m)
+    } else {
+        let pad = if m < style::CARD_GAP / 2.0 {
+            style::CARD_PAD - 8.0
+        } else {
+            style::CARD_PAD
+        };
+        style::card_frame(s, m, pad)
     }
 }
 
@@ -75,6 +100,16 @@ pub fn show_plan(
     mut body: impl FnMut(&mut Ui, Region),
 ) {
     let ctx = ui.ctx().clone();
+    let surface = style::surface(&ctx);
+    // Tło okna („mica”) pod kartami; karty z połową odstępu dookoła, okno z drugą połową.
+    let outer = ui.available_rect_before_wrap();
+    ui.painter().rect_filled(outer, 0.0, surface.window);
+    let m = style::card_gap(outer.size()) / 2.0;
+    let mut root = ui.new_child(egui::UiBuilder::new().max_rect(outer.shrink(m)));
+    if style::is_compact(outer.size()) {
+        style::apply_compact(root.style_mut());
+    }
+    let ui = &mut root;
     let total = ui.available_rect_before_wrap();
     let places = plan(kind, input);
     let vertical = |s: Slot| matches!(s, Slot::Top | Slot::Bottom);
@@ -96,10 +131,22 @@ pub fn show_plan(
         .iter()
         .map(|&r| panel_size(kind, r).1.unwrap_or(MIN_FLEX))
         .collect();
-    let caps = fit_heights(total.height(), fixed, central_reserve(kind), &defaults);
+    // Bardzo małe okno: środkowi mniej (nagłówek listy plików), żeby widmo i linia
+    // szczegółowa zmieściły się w swoich kartach.
+    let reserve = if style::is_compact(outer.size()) {
+        central_reserve(kind).min(COMPACT_CENTRAL_RESERVE)
+    } else {
+        central_reserve(kind)
+    };
+    let caps = fit_heights(total.height(), fixed, reserve, &defaults);
     // Panele boczne najwyżej do połowy szerokości, a razem tyle, żeby środkowi zostało
     // [`CENTRAL_MIN_WIDTH`] (dwa panele po prawej w „Klasycznym” przy małym oknie).
-    let side_cap = (total.width() * 0.5).max(160.0);
+    let side_share = if style::is_compact(outer.size()) {
+        0.4
+    } else {
+        0.5
+    };
+    let side_cap = (total.width() * side_share).max(160.0);
     let mut side_used = 0.0f32;
     let mut changed = false;
     for place in places {
@@ -112,10 +159,15 @@ pub fn show_plan(
             Slot::Left => egui::Panel::left(id),
             Slot::Right => egui::Panel::right(id),
             Slot::Central => {
-                egui::CentralPanel::default().show(ui, |ui| body(ui, place.region));
+                egui::CentralPanel::default()
+                    .frame(region_frame(place.region, &surface, m))
+                    .show(ui, |ui| body(ui, place.region));
                 continue;
             }
         };
+        let panel = panel
+            .frame(region_frame(place.region, &surface, m))
+            .show_separator_line(false);
         let cap = if vertical(place.slot) {
             flex.iter()
                 .position(|&r| r == place.region)
@@ -157,20 +209,56 @@ pub fn show_plan(
 
 /// Baner aktualizacji (układy Klasyczny i Studio): komunikaty zawijane po lewej,
 /// „Ustawienia” po prawej. Zwraca (kliknięto „Ustawienia”, zdarzenia banera).
-pub fn banner_bar(ui: &mut Ui, banners: &[Banner], i18n: &I18n) -> (bool, Vec<BannerEvent>) {
+/// Pasek nad kartami (makieta A, zamiast własnego paska tytułu – ten zostaje systemowy):
+/// logo z nazwą programu, kontekst („playlista · nagranie”, skracany) i „Ustawienia” po
+/// prawej; komunikaty aktualizacji w wierszach pod spodem.
+pub fn banner_bar(
+    ui: &mut Ui,
+    banners: &[Banner],
+    context: Option<&str>,
+    i18n: &I18n,
+) -> (bool, Vec<BannerEvent>) {
     let mut open = false;
     let mut events = Vec::new();
+    let weak = ui.visuals().weak_text_color();
+    let settings = |ui: &mut Ui| {
+        ui.add(Button::new(i18n.tr("set-open")).frame(false))
+            .on_hover_text(i18n.tr("set-open-tip"))
+            .clicked()
+    };
+    // Bardzo małe okno z komunikatami: bez wiersza z logo (jak w 1.0), żeby karty
+    // widma i linii szczegółowej zmieściły się w oknie.
+    if !banners.is_empty() && style::is_dense(ui) {
+        ui.horizontal(|ui| {
+            ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
+                open = settings(ui);
+                ui.with_layout(Layout::top_down(Align::Min), |ui| {
+                    events = update_view::show_banners(ui, banners, i18n);
+                });
+            });
+        });
+        return (open, events);
+    }
     ui.horizontal(|ui| {
-        ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
-            open = ui
-                .button(i18n.tr("set-open"))
-                .on_hover_text(i18n.tr("set-open-tip"))
-                .clicked();
-            ui.with_layout(Layout::top_down(Align::Min), |ui| {
-                events = update_view::show_banners(ui, banners, i18n);
+        ui.set_min_height(ui.spacing().interact_size.y);
+        let logo_h = 22.0;
+        ui.add(
+            egui::Image::new(crate::about::logo(ui.visuals().dark_mode))
+                .fit_to_exact_size(vec2(logo_h * crate::about::LOGO_ASPECT, logo_h)),
+        );
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            open = settings(ui);
+            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                if let Some(c) = context {
+                    ui.add_space(16.0);
+                    ui.add(Label::new(RichText::new(c).color(weak)).truncate());
+                }
             });
         });
     });
+    if !banners.is_empty() {
+        events = update_view::show_banners(ui, banners, i18n);
+    }
     (open, events)
 }
 
@@ -185,11 +273,38 @@ pub fn side_tabs(ui: &mut Ui, tab: &mut SideTab, i18n: &I18n) {
 }
 
 /// Przycisk nagłówka panelu.
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub struct HeaderAction {
     pub label: String,
     pub tip: String,
     pub enabled: bool,
+    /// Przycisk główny (tło akcentu, makieta: „+ Dodaj”).
+    pub primary: bool,
+    /// Ikona przed tekstem (SVG w rozdzielczości ekranu).
+    pub icon: Option<Icon>,
+}
+
+impl HeaderAction {
+    fn button(&self, ui: &Ui) -> Button<'static> {
+        if self.primary {
+            style::primary_button(ui, &self.label, self.icon)
+        } else {
+            match self.icon {
+                Some(icon) => Button::image_and_text(icon.image(16.0), self.label.clone())
+                    .image_tint_follows_text_color(true),
+                None => Button::new(self.label.clone()),
+            }
+        }
+    }
+
+    fn width(&self, ui: &Ui) -> f32 {
+        let icon = if self.icon.is_some() {
+            16.0 + ui.spacing().icon_spacing
+        } else {
+            0.0
+        };
+        button_width(ui, &self.label) + icon
+    }
 }
 
 /// Szerokość przycisku z tekstem (bieżąca czcionka i odstępy).
@@ -215,19 +330,17 @@ fn heading_width(ui: &Ui, text: &str) -> f32 {
 pub fn panel_header(ui: &mut Ui, title: &str, actions: &[HeaderAction]) -> Option<usize> {
     let mut clicked = None;
     let spacing = ui.spacing().item_spacing.x;
-    let buttons: f32 = actions
-        .iter()
-        .map(|a| button_width(ui, &a.label) + spacing)
-        .sum();
+    let buttons: f32 = actions.iter().map(|a| a.width(ui) + spacing).sum();
     // Tytuł może się skrócić, ale nie do kilku liter.
     let title_min = heading_width(ui, title).min(heading_width(ui, "MMMMMM"));
     let inline = ui.available_width() >= title_min + buttons;
     ui.horizontal(|ui| {
+        ui.set_min_height(ui.spacing().interact_size.y);
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             if inline {
                 for (i, a) in actions.iter().enumerate().rev() {
                     if ui
-                        .add_enabled(a.enabled, Button::new(a.label.as_str()))
+                        .add_enabled(a.enabled, a.button(ui))
                         .on_hover_text(a.tip.as_str())
                         .clicked()
                     {
@@ -248,10 +361,11 @@ pub fn panel_header(ui: &mut Ui, title: &str, actions: &[HeaderAction]) -> Optio
                 });
             }
             ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                ui.add(Label::new(RichText::new(title).heading()).truncate());
+                ui.add(Label::new(style::heading(title)).truncate());
             });
         });
     });
+    ui.add_space(2.0);
     clicked
 }
 
@@ -367,9 +481,10 @@ impl LessonHeader<'_> {
     /// Komunikat we własnym wierszu; zapamiętuje jego szerokość (czy zmieści się obok).
     fn banner_row(&self, ui: &mut Ui, b: &Banner, width_id: Id, out: &mut LessonHeaderOut) {
         let r = ui.scope(|ui| {
-            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                update_view::show_lesson_banner(ui, b, self.i18n)
-            })
+            ui.with_layout(
+                Layout::left_to_right(Align::Center).with_main_wrap(true),
+                |ui| update_view::show_lesson_banner(ui, b, self.i18n),
+            )
             .inner
         });
         if let Some(e) = r.inner {

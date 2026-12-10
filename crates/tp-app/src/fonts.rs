@@ -176,14 +176,53 @@ pub fn find_system_font() -> FontSetup {
 /// Definicje czcionek egui: wybrana czcionka w obu rodzinach albo pusta lista (egui
 /// rysuje wtedy prostokąty, bez paniki).
 pub fn definitions(font: Option<&LoadedFont>) -> FontDefinitions {
+    definitions_with(font, None)
+}
+
+/// Krój zmienny Windows 11 (makieta A: „Segoe UI Variable z systemu”). Gdy jest, stoi
+/// w rodzinach przed [`CANDIDATES`] (brakujące w nim znaki biorą się z Segoe UI), a jego
+/// oś `wght` daje półgrube nagłówki ([`crate::style::strong`]). W Windows 10 go nie ma –
+/// wtedy bez wpisu w logu zostaje sama Segoe UI.
+pub const VARIABLE_FONT: &str = "SegUIVar.ttf";
+const VARIABLE_KEY: &str = "SystemUIVariable";
+
+/// Wczytuje [`VARIABLE_FONT`] z katalogu `dir`, jeśli jest poprawny i ma oś `wght`.
+pub fn find_variable_font(dir: &Path) -> Option<Arc<Vec<u8>>> {
+    use skrifa::MetadataProvider;
+    let data = std::fs::read(dir.join(VARIABLE_FONT)).ok()?;
+    check_font(&data).ok()?;
+    let font = skrifa::FontRef::from_index(&data, 0).ok()?;
+    let has_weight = font
+        .axes()
+        .iter()
+        .any(|a| a.tag() == skrifa::Tag::new(b"wght"));
+    has_weight.then(|| Arc::new(data))
+}
+
+/// Jak [`definitions`], z krojem zmiennym (Segoe UI Variable) przed wybraną czcionką.
+pub fn definitions_with(
+    font: Option<&LoadedFont>,
+    variable: Option<Arc<Vec<u8>>>,
+) -> FontDefinitions {
     let mut defs = FontDefinitions::empty();
-    if let Some(font) = font {
-        let blob: egui::epaint::text::Blob = font.data.clone();
-        defs.font_data
-            .insert(FONT_KEY.to_owned(), Arc::new(FontData::from_blob(blob, 0)));
-        for family in [FontFamily::Proportional, FontFamily::Monospace] {
-            defs.families.insert(family, vec![FONT_KEY.to_owned()]);
-        }
+    let Some(font) = font else {
+        return defs;
+    };
+    let mut chain = Vec::new();
+    if let Some(data) = variable {
+        let blob: egui::epaint::text::Blob = data;
+        defs.font_data.insert(
+            VARIABLE_KEY.to_owned(),
+            Arc::new(FontData::from_blob(blob, 0)),
+        );
+        chain.push(VARIABLE_KEY.to_owned());
+    }
+    let blob: egui::epaint::text::Blob = font.data.clone();
+    defs.font_data
+        .insert(FONT_KEY.to_owned(), Arc::new(FontData::from_blob(blob, 0)));
+    chain.push(FONT_KEY.to_owned());
+    for family in [FontFamily::Proportional, FontFamily::Monospace] {
+        defs.families.insert(family, chain.clone());
     }
     defs
 }
@@ -297,10 +336,10 @@ impl FontProvider for SystemFallback {
 /// Ustawia czcionki egui z systemu. Zwraca wpisy do logu (puste przy normalnym starcie).
 pub fn install(ctx: &egui::Context) -> Vec<String> {
     let setup = find_system_font();
-    ctx.set_fonts(definitions(setup.font.as_ref()));
-    ctx.set_font_providers(vec![Arc::new(SystemFallback::new(
-        system_fonts_dir().as_deref(),
-    ))]);
+    let dir = system_fonts_dir();
+    let variable = dir.as_deref().and_then(find_variable_font);
+    ctx.set_fonts(definitions_with(setup.font.as_ref(), variable));
+    ctx.set_font_providers(vec![Arc::new(SystemFallback::new(dir.as_deref()))]);
     setup.log
 }
 

@@ -198,7 +198,7 @@ impl SettingsWindow {
             .max_width((screen.width() - 32.0).clamp(240.0, 560.0))
             .max_height((screen.height() - 64.0).max(160.0))
             .show(ctx, |ui| {
-                ui.heading(i18n.tr("set-appearance"));
+                ui.label(crate::style::heading(i18n.tr("set-appearance")));
                 ui.add_space(4.0);
                 ui.label(RichText::new(i18n.tr("set-layout")).strong());
                 for kind in LayoutKind::ALL {
@@ -247,7 +247,7 @@ impl SettingsWindow {
                     }
                 });
                 ui.add_space(8.0);
-                ui.heading(i18n.tr("set-language"));
+                ui.label(crate::style::heading(i18n.tr("set-language")));
                 let current = i18n.language();
                 egui::ComboBox::from_id_salt("tp-settings-language")
                     .selected_text(current.native_name())
@@ -313,7 +313,7 @@ fn controls_section(
     expand: Option<bool>,
     events: &mut Vec<SettingsEvent>,
 ) {
-    ui.heading(i18n.tr("set-controls"));
+    ui.label(crate::style::heading(i18n.tr("set-controls")));
     ui.label(RichText::new(i18n.tr("set-jump")).strong());
     for base in JumpBase::ALL {
         if ui
@@ -432,7 +432,7 @@ fn updates_section(
     i18n: &I18n,
     events: &mut Vec<SettingsEvent>,
 ) {
-    ui.heading(i18n.tr("set-updates"));
+    ui.label(crate::style::heading(i18n.tr("set-updates")));
     ui.label(i18n.tr_args(
         "set-version",
         &[("version", updates.version.clone().into())],
@@ -481,7 +481,10 @@ fn check_row(
 ) {
     let busy = updates.check.as_ref().is_some_and(|c| c.busy());
     if ui
-        .add_enabled(!busy, egui::Button::new(i18n.tr("upd-check-now")))
+        .add_enabled(
+            !busy,
+            crate::style::primary_button(ui, &i18n.tr("upd-check-now"), None),
+        )
         .clicked()
     {
         events.push(SettingsEvent::CheckUpdates);
@@ -513,26 +516,35 @@ pub fn about_section(
     i18n: &I18n,
     events: &mut Vec<SettingsEvent>,
 ) {
-    ui.heading(i18n.tr("about-title"));
+    ui.label(crate::style::heading(i18n.tr("about-title")));
     ui.add_space(4.0);
-    let height = 40.0;
-    ui.add(
-        egui::Image::new(about::logo(theme.dark))
-            .fit_to_exact_size(egui::vec2(height * about::LOGO_ASPECT, height)),
-    );
-    ui.add_space(4.0);
-    ui.label(
-        RichText::new(i18n.tr_args(
+    // Karta „O programie” (makieta A): logo, nazwa z wersją, autor i licencja.
+    crate::style::card_frame(&theme.surface, 0.0, crate::style::CARD_PAD).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        let height = 40.0;
+        ui.add(
+            egui::Image::new(about::logo(theme.dark))
+                .fit_to_exact_size(egui::vec2(height * about::LOGO_ASPECT, height)),
+        );
+        ui.add_space(4.0);
+        ui.label(crate::style::strong(i18n.tr_args(
             "about-name-version",
             &[
                 ("name", about::APP_NAME.into()),
                 ("version", about::version().into()),
             ],
-        ))
-        .strong(),
-    );
-    ui.label(i18n.tr_args("about-author", &[("author", about::AUTHOR.into())]));
-    ui.label(i18n.tr_args("about-license", &[("license", about::LICENSE_ID.into())]));
+        )));
+        let weak = ui.visuals().weak_text_color();
+        ui.label(
+            RichText::new(i18n.tr_args("about-author", &[("author", about::AUTHOR.into())]))
+                .color(weak),
+        );
+        ui.label(
+            RichText::new(i18n.tr_args("about-license", &[("license", about::LICENSE_ID.into())]))
+                .color(weak),
+        );
+    });
+    ui.add_space(4.0);
     for link in AboutLink::ALL {
         if ui.link(i18n.tr(link.name_key())).clicked() {
             events.push(SettingsEvent::OpenLink(link));

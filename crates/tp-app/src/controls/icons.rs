@@ -175,6 +175,57 @@ mod tests {
         }
     }
 
+    /// Ostrość przy 100/150/200%: SVG rasteryzowane w pikselach ekranu (rozmiar × skala),
+    /// a nie bitmapa 1× powiększana; zmiana skali daje nową teksturę w nowym rozmiarze.
+    #[test]
+    fn ikony_rasteryzowane_w_rozdzielczosci_ekranu() {
+        let ctx = egui::Context::default();
+        install(&ctx);
+        for ppp in [1.0f32, 1.5, 2.0] {
+            let mut input = egui::RawInput::default();
+            input
+                .viewports
+                .entry(egui::ViewportId::ROOT)
+                .or_default()
+                .native_pixels_per_point = Some(ppp);
+            let mut sizes = Vec::new();
+            let mut out = ctx.run_ui(input, |ui| {
+                assert!((ui.ctx().pixels_per_point() - ppp).abs() < 1e-6);
+                for (icon, size) in [
+                    (Icon::Play, 16.0f32),
+                    (Icon::SkipPause, 18.0),
+                    (Icon::Add, 30.0),
+                ] {
+                    let poll = icon
+                        .image(size)
+                        .load_for_size(ui.ctx(), egui::vec2(size, size))
+                        .expect("SVG się wczytuje");
+                    let egui::load::TexturePoll::Ready { texture } = poll else {
+                        panic!("{}: tekstura niegotowa", icon.file_name());
+                    };
+                    let px = ui
+                        .ctx()
+                        .tex_manager()
+                        .read()
+                        .meta(texture.id)
+                        .expect("tekstura zarejestrowana")
+                        .resolution;
+                    sizes.push((icon, size, px));
+                }
+            });
+            // Bez renderera: tekstury tylko liczone, nie wysyłane.
+            out.textures_delta.clear();
+            for (icon, size, px) in sizes {
+                let want = (size * ppp).round() as usize;
+                assert!(
+                    px[0].abs_diff(want) <= 1 && px[1].abs_diff(want) <= 1,
+                    "{} przy {ppp}: tekstura {px:?}, oczekiwano {want}×{want}",
+                    icon.file_name()
+                );
+            }
+        }
+    }
+
     #[test]
     fn nazwy_plikow_sa_unikalne_i_pokrywaja_katalog() {
         let names: HashSet<_> = Icon::ALL.iter().map(|i| i.file_name()).collect();

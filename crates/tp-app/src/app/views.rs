@@ -77,8 +77,8 @@ impl TeacherPlayApp {
             Region::Files => ev.files = self.files_panel().show(ui),
             Region::Playlists => ev.playlists = self.playlists_panel().show(ui),
             Region::SideTabs => self.draw_side_tabs(ui, ev),
-            Region::Controls => ev.bar = self.bar(frame.input).show(ui),
-            Region::LessonControls => ev.bar = self.bar(frame.input).show_lesson(ui),
+            Region::Controls => ev.bar = self.bar(frame.input, frame.status).show(ui),
+            Region::LessonControls => ev.bar = self.bar(frame.input, frame.status).show_lesson(ui),
             Region::SplitBar => {
                 if let Some(split) = &self.split {
                     ev.split = SplitBar {
@@ -107,7 +107,15 @@ impl TeacherPlayApp {
         }
     }
 
-    fn bar<'a>(&'a self, input: &'a ControlInput) -> Bar<'a> {
+    fn bar<'a>(&'a self, input: &'a ControlInput, status: &PlayerStatus) -> Bar<'a> {
+        let time = (self.file.is_some() && status.duration > 0).then(|| {
+            layouts::bar_time(
+                status.position,
+                status.duration,
+                status.sample_rate,
+                self.i18n.language().decimal_separator(),
+            )
+        });
         Bar {
             input,
             keymap: &self.keymap,
@@ -115,6 +123,7 @@ impl TeacherPlayApp {
             silence: self.silence_controls(),
             message: self.message.as_deref(),
             notice: self.notice.as_deref(),
+            time,
         }
     }
 
@@ -141,7 +150,15 @@ impl TeacherPlayApp {
     /// Baner aktualizacji (wiersze komunikatów z „×”) i przycisk „Ustawienia” po prawej.
     fn draw_banner(&self, ui: &mut egui::Ui, ev: &mut FrameEvents) {
         let banners = self.update.banners();
-        let (open, events) = layout_view::banner_bar(ui, &banners, &self.i18n);
+        // Kontekst jak w makiecie: „playlista · nagranie” (dane, bez nowych tekstów).
+        let playlist = self
+            .session
+            .open_playlist
+            .and_then(|id| self.playlist_rows.iter().find(|p| p.id == id))
+            .map(|p| p.name.clone());
+        let context: Vec<String> = playlist.into_iter().chain(self.current_name()).collect();
+        let context = (!context.is_empty()).then(|| context.join("  ·  "));
+        let (open, events) = layout_view::banner_bar(ui, &banners, context.as_deref(), &self.i18n);
         ev.open_settings |= open;
         ev.banner = events;
     }
@@ -245,6 +262,7 @@ impl TeacherPlayApp {
             label: self.i18n.tr("detail-show"),
             tip: self.i18n.tr("detail-show-tip"),
             enabled: true,
+            ..Default::default()
         };
         if layout_view::panel_header(ui, &self.detail.title, &[show]).is_some() {
             ev.show_detail = true;

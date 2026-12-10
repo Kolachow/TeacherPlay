@@ -355,6 +355,7 @@ fn draw_layout(
         },
         message: None,
         notice: None,
+        time: Some(("1:16,4".into(), "12:41".into())),
     };
     let files = FilesPanel {
         rows: &d.rows,
@@ -377,7 +378,7 @@ fn draw_layout(
     };
     layout_view::show_plan(ui, kind, input, |ui, region| match region {
         Region::Banner => {
-            layout_view::banner_bar(ui, &banners, i18n);
+            layout_view::banner_bar(ui, &banners, Some("Klasa 1  ·  lekcja 1.mp3"), i18n);
         }
         Region::LessonHeader => {
             LessonHeader {
@@ -428,6 +429,7 @@ fn draw_layout(
                 label: i18n.tr("detail-show"),
                 tip: i18n.tr("detail-show-tip"),
                 enabled: true,
+                ..Default::default()
             };
             layout_view::panel_header(ui, &line_title, &[show]);
         }
@@ -496,7 +498,7 @@ fn przyciski_lekcji_min_48() {
                 flatten(&s.shape, s.clip_rect, &mut texts, &mut boxes);
             }
             // Wiersz(e) dużych przycisków: wypełnione prostokąty w dolnej części okna.
-            let bottom = screen.size.y * 0.6;
+            let bottom = screen.size.y * 0.5;
             let buttons: Vec<&Rect> = boxes
                 .iter()
                 .filter(|b| b.top() > bottom && b.area() < screen.size.x * screen.size.y * 0.2)

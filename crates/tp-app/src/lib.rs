@@ -5,6 +5,7 @@
 //! - [`intake`]: sprawdzanie plików przed dodaniem do biblioteki, kolejka plików,
 //! - [`window_state`]: rozmiar i położenie okna w sesji,
 //! - [`theme`]: kolory i wygląd (widgety biorą kolory wyłącznie stąd),
+//! - [`style`]: wymiary i elementy makiety A „Fluent Jasny” (karty, PLAY, suwaki),
 //! - [`waveform`]: widget widma z etykietami długości, edycją pauz i „×”,
 //! - [`controls`]: pasek sterowania, ikony SVG, skróty i pilot,
 //! - [`detail`]: linia szczegółowa ze znacznikami,
@@ -32,6 +33,7 @@ pub mod layout_view;
 pub mod layouts;
 pub mod panels;
 pub mod settings;
+pub mod style;
 pub mod theme;
 pub mod update;
 pub mod waveform;
