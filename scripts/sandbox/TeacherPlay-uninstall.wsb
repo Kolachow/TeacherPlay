@@ -1,0 +1,38 @@
+<!--
+  Windows Sandbox: test „deinstalacja bez śladu” TeacherPlay (PLAN.md §4.5, §12).
+  Przed uruchomieniem: .\scripts\sandbox\prepare-sandbox.ps1 (kopiuje skrypty, instalator
+  i plik audio do D:\DevCache\sandbox\). Potem dwuklik na D:\DevCache\sandbox\TeacherPlay-uninstall.wsb
+  (kopia tego pliku). Wynik: D:\DevCache\sandbox\out\raport-*.txt, koniec = DONE.txt.
+  Piaskownica jest jednorazowa – po zamknięciu okna wszystko w niej znika.
+-->
+<Configuration>
+  <!-- GPU dla okna programu (OpenGL przez glow); bez niego program może się nie uruchomić,
+       wtedy skrypt zasiewa dane i nadal sprawdza deinstalację. -->
+  <VGpu>Enable</VGpu>
+  <!-- Bez sieci: sprawdzenie GitHub i aktualizacja kończą się bez połączenia. -->
+  <Networking>Disable</Networking>
+  <MemoryInMB>4096</MemoryInMB>
+  <ClipboardRedirection>Disable</ClipboardRedirection>
+  <PrinterRedirection>Disable</PrinterRedirection>
+  <AudioInput>Disable</AudioInput>
+  <MappedFolders>
+    <MappedFolder>
+      <HostFolder>D:\DevCache\sandbox\scripts</HostFolder>
+      <SandboxFolder>C:\tp\scripts</SandboxFolder>
+      <ReadOnly>true</ReadOnly>
+    </MappedFolder>
+    <MappedFolder>
+      <HostFolder>D:\DevCache\sandbox\in</HostFolder>
+      <SandboxFolder>C:\tp\in</SandboxFolder>
+      <ReadOnly>true</ReadOnly>
+    </MappedFolder>
+    <MappedFolder>
+      <HostFolder>D:\DevCache\sandbox\out</HostFolder>
+      <SandboxFolder>C:\tp\out</SandboxFolder>
+      <ReadOnly>false</ReadOnly>
+    </MappedFolder>
+  </MappedFolders>
+  <LogonCommand>
+    <Command>powershell.exe -NoProfile -ExecutionPolicy Bypass -NoExit -File C:\tp\scripts\run-in-sandbox.ps1</Command>
+  </LogonCommand>
+</Configuration>

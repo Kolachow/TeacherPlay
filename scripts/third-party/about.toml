@@ -1,0 +1,10 @@
+# Konfiguracja cargo-about dla scripts\third-party-notices.ps1 (THIRD-PARTY-NOTICES.txt).
+# Tylko zależności wchodzące do plików wynikowych: bez build- i dev-dependencies.
+accepted = [
+  "MIT", "Apache-2.0", "Apache-2.0 WITH LLVM-exception", "BSD-2-Clause", "BSD-3-Clause",
+  "ISC", "Zlib", "MPL-2.0", "Unicode-3.0", "Unicode-DFS-2016", "CC0-1.0",
+  "BSL-1.0", "0BSD", "GPL-3.0-or-later", "NCSA",
+]
+targets = ["x86_64-pc-windows-msvc"]
+ignore-build-dependencies = true
+ignore-dev-dependencies = true
