@@ -663,7 +663,7 @@ Uwagi autora po teście wersji 1.0. Zmieniają §1 (punkt 5), §5 (obsługa widm
 4. Długość przerwy po każdej części linii szczegółowej jest edytowalna wprost w linii, z cofaniem Ctrl+Z. Propozycja koordynatora: klik na wartość, wpisanie, Enter; kółko myszy lub strzałki zmieniają o 0,1 s.
 5. Opisy części na widmie: każdą część można opisać. Propozycja koordynatora: zaznaczona część → F2 albo menu „Opisz część…”; opis widać nad częścią na widmie i na bloku tej części w linii szczegółowej; opisy należą do playlisty i nagrania, są zakotwiczone w miejscu nagrania jak zmiany pauz, cofane Ctrl+Z, wracają po restarcie i są w eksporcie `.tpplaylist`.
 6. Ustawienia przerobione w stylu makiety A (karty, odstępy, przyciski jak w oknie głównym). Po otwarciu wszystkie ustawienia są widoczne naraz, bez przewijania i zwijania, przy oknie od 1280×720 i skalowaniu 100–200%. Przycisk „Ustawienia” w nagłówku wygląda jak inne przyciski (ikona koła zębatego i tekst).
-7. Kursor odtwarzania (czerwona linia) porusza się płynnie, co najmniej z częstotliwością odświeżania ekranu: odświeżanie co klatkę w trakcie odtwarzania i położenie interpolowane między odczytami z silnika.
+7. Kursor odtwarzania (czerwona linia) porusza się płynnie, co najmniej z częstotliwością odświeżania ekranu; licznik czasu odtwarzania także odświeża się co najmniej z częstotliwością ekranu (uzupełnienie autora) i pokazuje to samo położenie co kursor: odświeżanie co klatkę w trakcie odtwarzania i położenie interpolowane między odczytami z silnika.
 8. Maksymalizacja okna i każda zmiana jego rozmiaru nie przywieszają programu.
 9. Po „Wykryj części” każda wykryta część jest osobno zaznaczona i gotowa do przeciągnięcia. Przeciągnięcie jednej z nich przenosi do linii szczegółowej tylko ją, ale w całości: gdy wykryta część składa się z kilku mniejszych części, przechodzi cała grupa (decyzja autora). Propozycje koordynatora: wszystkie naraz przez Ctrl+przeciągnięcie albo menu „Dodaj zaznaczone do linii szczegółowej”; w linii szczegółowej grupa jest jednym blokiem od początku pierwszej do końca ostatniej części grupy, z pauzami wewnątrz w oryginalnej długości.
 10. Klik na jedynej zaznaczonej części ją odznacza. Przy wielu zaznaczonych obowiązują zasady Ctrl+klik i Shift+klik.
@@ -671,6 +671,6 @@ Uwagi autora po teście wersji 1.0. Zmieniają §1 (punkt 5), §5 (obsługa widm
 
 **Kryteria akceptacji uwag po teście**
 - Maksymalizacja, przywrócenie i przeciąganie krawędzi okna w trakcie odtwarzania 60-minutowego nagrania: żadna klatka dłuższa niż 100 ms, program odpowiada od razu.
-- Kursor odtwarzania przesuwa się w każdej klatce, bez skoków większych niż czas jednej klatki, przy 60 i 144 Hz.
+- Kursor odtwarzania przesuwa się w każdej klatce, bez skoków większych niż czas jednej klatki, przy 60 i 144 Hz; licznik czasu zmienia się w każdej klatce i zgadza się z kursorem.
 - „Zapisz jako…” tworzy playlistę z tymi samymi plikami, pauzami, linią szczegółową i zapisanymi listami co bieżąca.
 - Opis części przetrwa restart, zmianę progu ciszy (zostaje przy najbliższej części w tym samym miejscu nagrania) oraz eksport i import `.tpplaylist`.
