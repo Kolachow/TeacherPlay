@@ -258,6 +258,8 @@ Odinstalowywanie programu TeacherPlay
 
 Zasady dla programu, które ułatwiają czystą deinstalację: program nie zapisuje nic poza katalogami z listy, nie tworzy zadań harmonogramu, usług ani wpisów autostartu, nie dodaje plików do „Ostatnio używanych” Windows (bez `SHAddToRecentDocs`), a WebView/przeglądarki nie są używane. Test w Fazie 7: zrzut systemu plików i rejestru przed instalacją i po deinstalacji (np. skrypt PowerShell porównujący listy) musi być identyczny w obszarach TeacherPlay.
 
+Przy dwóch instalacjach naraz („tylko dla mnie” i „dla wszystkich”) deinstalacja jednej domyślnie nie usuwa danych drugiej: pola są odznaczone, a w trybie cichym dane zostają (decyzja autora 10.12.2026).
+
 ### 4.6 Podpisywanie i publikacja (ręcznie u autora)
 `scripts/build-release.ps1` → `scripts/sign.ps1` → `scripts/publish.ps1`.
 - `sign.ps1` podpisuje kolejno `teacherplay-app.exe`, `TeacherPlay.exe` (launcher) i na końcu instalator, używając `signtool sign /fd sha256 /tr http://time.certum.pl /td sha256 /sha1 <odcisk certyfikatu>` (certyfikat Certum Open Source widoczny w magazynie Windows po zalogowaniu w SimplySign Desktop). Skrypt najpierw sprawdza, czy certyfikat jest dostępny, i prosi o zalogowanie w SimplySign, jeśli nie jest.
@@ -417,6 +419,7 @@ Legenda effort: **low** mechaniczne (szkielety, konfiguracja, tłumaczenia wedł
 | | Poprawki z przeglądu 3: UI (P3-W4, P3-W5, P3-D3), konfiguracja klawiszy pilota (§2), przełącznik czasu ±N s (§3.3) | `ui-dev` | Opus 5.5 | medium |
 | | Tłumaczenia nowych komunikatów Fazy 7 (ES/IT/FR/DE) | `translator` | Opus 5.5 | medium |
 | | Układ przy skalowaniu 100–200% i długich tekstach DE/FR (nakładanie w panelu playlist) | `ui-dev` | Opus 5.5 | medium |
+| | Próg wersji z jedną dozwoloną poprzednią wersją (decyzja autora 10.12.2026) | `release-eng` | Opus 5.5 | high |
 | **8. Wydanie 1.0** | Build, podpis (Mariusz), publikacja, test aktualizacji 1.0 → 1.0.1 → rollback | autor + `release-eng` | Opus 5.5 | medium |
 
 Od 9.12.2026 (decyzja autora) wszystkie zadania wykonuje Opus 5.5; effort według legendy.
