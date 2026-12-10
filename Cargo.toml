@@ -26,6 +26,76 @@ opt-level = "s"
 [profile.release.package.wgpu-hal]
 opt-level = "s"
 
+# D5 (docs/review-faza9b.md): na rozmiar także kod, który działa przy starcie, przy zapisie
+# i imporcie albo przy aktualizacji, a nie co klatkę ani w wątku dźwięku – baza (SQLite),
+# paczki .tpplaylist i aktualizacji (zip, deflate, SHA-256), teksty Fluent, ikony SVG i PNG,
+# tagi nagrań, logika danych, aktualizacji i launchera. Silnik dźwięku, time-stretch,
+# dekodery (tp-audio, ssstretch, symphonia-codec-*/bundle-*), sam program (tp-app),
+# egui/epaint, egui-wgpu i winit zostają na `opt-level = 3`. Wynik: teacherplay-app.exe
+# 15 209 472 B → ok. 13,86 MB (PROGRESS.md, „Wydanie 1.1.0 i test aktualizacji”).
+[profile.release.package.libsqlite3-sys]
+opt-level = "s"
+[profile.release.package.rusqlite]
+opt-level = "s"
+[profile.release.package.zip]
+opt-level = "s"
+[profile.release.package.zopfli]
+opt-level = "s"
+[profile.release.package.zlib-rs]
+opt-level = "s"
+[profile.release.package.flate2]
+opt-level = "s"
+[profile.release.package.miniz_oxide]
+opt-level = "s"
+[profile.release.package.sha2]
+opt-level = "s"
+[profile.release.package.fluent-bundle]
+opt-level = "s"
+[profile.release.package.fluent-syntax]
+opt-level = "s"
+[profile.release.package.intl_pluralrules]
+opt-level = "s"
+[profile.release.package.unic-langid-impl]
+opt-level = "s"
+[profile.release.package.resvg]
+opt-level = "s"
+[profile.release.package.usvg]
+opt-level = "s"
+[profile.release.package.tiny-skia]
+opt-level = "s"
+[profile.release.package.tiny-skia-path]
+opt-level = "s"
+[profile.release.package.roxmltree]
+opt-level = "s"
+[profile.release.package.svgtypes]
+opt-level = "s"
+[profile.release.package.kurbo]
+opt-level = "s"
+[profile.release.package.image]
+opt-level = "s"
+[profile.release.package.png]
+opt-level = "s"
+[profile.release.package.fdeflate]
+opt-level = "s"
+[profile.release.package.moxcms]
+opt-level = "s"
+[profile.release.package.pxfm]
+opt-level = "s"
+[profile.release.package.serde_json]
+opt-level = "s"
+[profile.release.package.regex-lite]
+opt-level = "s"
+[profile.release.package.symphonia-metadata]
+opt-level = "s"
+[profile.release.package.tp-store]
+opt-level = "s"
+[profile.release.package.tp-update]
+opt-level = "s"
+[profile.release.package.tp-launcher]
+opt-level = "s"
+[profile.release.package.tp-i18n]
+opt-level = "s"
+
 # Kod C++ Signalsmith Stretch bez optymalizacji jest zbyt wolny do odsłuchu i testów
 # opóźnień w profilu dev.
 [profile.dev.package.ssstretch]
