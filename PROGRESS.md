@@ -54,7 +54,7 @@
   - [x] Instalacja 1.0.0 z Eksploratora (autor, 10.12.2026)
   - [x] Build (133d504), podpis i publikacja 1.0.1 – koordynator na polecenie autora (10.12.2026); `Subject DN taki sam jak w poprzednim wydaniu`; v1.0.1 = „latest”, pliki zgodne z `SHA256SUMS`
   - [x] Test §12: aktualizacja 1.0.0 → 1.0.1, dane i skrót bez zmian, „Wróć…” do 1.0.0, tekst o nowej wersji przy starcie – autor: OK (10.12.2026). Odczyt koordynatora po teście: `current.json` active 1.0.0, previous 1.0.1, pinned true, 4 starty potwierdzone, brak nieudanych; `versions\` 1.0.0 i 1.0.1 – oba `teacherplay-app.exe` z ważnym podpisem; kopia bazy `snapshots\1.0.0`; jeden skrót na pulpicie
-- [ ] Faza 9 – Wersja 1.1 (PLAN.md §13; czeka na „start” autora)
+- [ ] Faza 9 – Wersja 1.1 (PLAN.md §13; rozpoczęta 10.12.2026; kod gotowy, koordynator: fmt, clippy, 652 testy, deny – OK; czeka na test autora w oknie i wydanie 1.1.0)
   - [x] Makiety 3 stylów okna (Canva) – `designer`, 10.12.2026: A „Fluent Jasny” (Szafir), B „Studio Nocne” (Ametyst), C „Klasa” (Szmaragd) + plansze „O programie”; PNG 2× i opis stylów (paleta, promienie, odstępy, cienie) w `design\proposals\v1.1\` (README.md); projekt Canva `DAHdWGHn464`
   - [x] Wybór makiety przez autora: **A „Fluent Jasny”** (10.12.2026) + nowa lista „Zapisane fragmenty” (PLAN.md §13)
   - [x] Ustawienia: „O programie” i „Sprawdź aktualizacje teraz” (`ui-dev`, 10.12.2026; notatka niżej)
