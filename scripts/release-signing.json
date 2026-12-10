@@ -1,0 +1,5 @@
+{
+    "_opis":  "Certyfikat podpisu wydań. subject = Subject DN z poprzedniego wydania; przy odnowieniu certyfikatu musi zostać taki sam, inaczej starsze instalacje odrzucą aktualizację.",
+    "thumbprint":  "8BC7D11ABE02487E6DBAB3F807CBD0ABB97D93BB",
+    "subject":  "CN=Open Source Developer Mariusz Kolasiński, O=Open Source Developer, L=Szczecin, S=zachodniopomorskie, C=PL"
+}
