@@ -328,3 +328,128 @@ fn zapisane_fragmenty_zapis_nazwa_wczytanie_i_playlisty() {
     store.undo(pl).unwrap().unwrap();
     assert_eq!(names(&store), vec!["Dialog", "Fragmenty 2"]);
 }
+
+/// D4 (przegląd Fazy 9): widma nagrań linii nie zostają w pamięci na zawsze – brak cache
+/// widma (nagranie z importu, jeszcze nieotwierane) jest sprawdzany ponownie, nowy albo
+/// zmieniony plik `.peaks` wczytuje się od nowa, zmiana progu ciszy zmienia podział,
+/// a nagrania spoza linii są zwalniane.
+#[test]
+fn widma_linii_odswiezaja_sie_po_pojawieniu_i_zmianie_cache() {
+    use tp_app::detail::recordings::LineRecordings;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let mut store = Store::open(DataDir::new(tmp.path())).unwrap();
+    let media = store.import_file(&fixture()).unwrap().media;
+    let pl = store.create_playlist("test").unwrap();
+    let range = FrameRange::new(11_025, 55_125).unwrap();
+    store
+        .execute(
+            pl,
+            Command::detail_add_parts([NewDetailPart::new(media.id, range)], None),
+        )
+        .unwrap();
+    let params = SilenceParams::default();
+    let mut cache = LineRecordings::default();
+    let entries = store.detail_entries(pl).unwrap();
+
+    // Jeszcze bez cache widma – bez przebiegu.
+    let peaks_path = store.peaks_path(&media);
+    let _ = std::fs::remove_file(&peaks_path);
+    cache.refresh(&store, &entries, &params);
+    assert!(cache.get(media.id).is_none());
+
+    // Nagranie otwarte (cache powstał) – następne odświeżenie ma przebieg (wcześniej `None`
+    // zostawało do restartu programu).
+    std::fs::create_dir_all(peaks_path.parent().unwrap()).unwrap();
+    PeakCache::analyze_file(&fixture())
+        .unwrap()
+        .save(&peaks_path)
+        .unwrap();
+    cache.refresh(&store, &entries, &params);
+    let data = cache.get(media.id).expect("widmo po pojawieniu się cache");
+    assert_eq!(data.sample_rate(), 44_100);
+
+    // Cache zmieniony (inne nagranie o tej samej treści, np. po ponownym przeliczeniu):
+    // 1 s dźwięku, 1 s ciszy, 1 s dźwięku przy 48 kHz.
+    let mut samples = vec![0.0f32; 144_000];
+    for (i, s) in samples.iter_mut().enumerate() {
+        if !(48_000..96_000).contains(&i) {
+            *s = 0.5 * (i as f32 * 0.0577).sin();
+        }
+    }
+    PeakCache::from_mono(&samples, 48_000)
+        .save(&peaks_path)
+        .unwrap();
+    cache.refresh(&store, &entries, &params);
+    let data = cache.get(media.id).unwrap();
+    assert_eq!(
+        data.sample_rate(),
+        48_000,
+        "zmieniony cache wczytany od nowa"
+    );
+    let with_pause = data.segments().len();
+    assert!(with_pause >= 3, "{with_pause}");
+
+    // Inny próg ciszy: pauza 1 s krótsza niż „Min. cisza” – jeden odcinek.
+    let long_silence = SilenceParams {
+        min_silence_secs: 5.0,
+        ..params
+    };
+    cache.refresh(&store, &entries, &long_silence);
+    assert_eq!(cache.get(media.id).unwrap().segments().len(), 1);
+    cache.refresh(&store, &entries, &params);
+    assert_eq!(cache.get(media.id).unwrap().segments().len(), with_pause);
+
+    // Nagranie zniknęło z linii – pamięć zwolniona.
+    store.execute(pl, Command::detail_clear()).unwrap();
+    cache.refresh(&store, &store.detail_entries(pl).unwrap(), &params);
+    assert!(cache.is_empty());
+}
+
+/// D3 (przegląd Fazy 9): linia z częściami dwóch nagrań, z których jednego nie da się
+/// otworzyć (uszkodzony plik w bibliotece) – gra reszta, części złego nagrania są pominięte.
+#[test]
+fn linia_gra_mimo_uszkodzonego_nagrania() {
+    use tp_app::detail::play::load_skipping_unreadable;
+    use tp_audio::SequenceLayout;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let mut store = Store::open(DataDir::new(tmp.path().join("data"))).unwrap();
+    let good = store.import_file(&fixture()).unwrap().media;
+    let junk = tmp.path().join("zepsute.m4a");
+    std::fs::write(&junk, vec![0x5Au8; 8192]).unwrap();
+    let bad = store.import_file(&junk).unwrap().media;
+    let pl = store.create_playlist("test").unwrap();
+    let r1 = FrameRange::new(11_025, 22_050).unwrap();
+    let r2 = FrameRange::new(22_050, 44_100).unwrap();
+    store
+        .execute(
+            pl,
+            Command::detail_add_parts(
+                [
+                    NewDetailPart::new(bad.id, r1),
+                    NewDetailPart::new(good.id, r1),
+                    NewDetailPart::new(bad.id, r2),
+                    NewDetailPart::new(good.id, r2),
+                ],
+                None,
+            ),
+        )
+        .unwrap();
+    let plan = store.detail_sequence(pl, PlayFrom::Beginning).unwrap();
+    assert_eq!(plan.segments.len(), 4);
+    // Bez pomijania cała linia się nie wczytuje.
+    assert!(SequenceLayout::build(&seq_segments(&plan)).is_err());
+
+    let load = load_skipping_unreadable(&plan.segments, SequenceLayout::build);
+    let layout = load.loaded.as_ref().expect("reszta linii gra");
+    assert_eq!(layout.entries().len(), 2);
+    assert_eq!(load.segments.len(), 2);
+    assert!(load
+        .segments
+        .iter()
+        .all(|s| s.path == store.media_path(&good)));
+    assert_eq!(load.unreadable, vec![store.media_path(&bad)]);
+    assert_eq!(load.skipped(&plan.segments), 2);
+    assert_eq!(load.errors.len(), 1, "jeden błąd na plik, nie na część");
+}

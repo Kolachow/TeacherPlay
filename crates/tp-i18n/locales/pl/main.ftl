@@ -142,6 +142,22 @@ pnl-dlg-remove-title = Usuń z biblioteki
 pnl-dlg-remove-text = Usunąć „{ $name }” z biblioteki? Zapisana kopia nagrania i jego analiza zostaną skasowane.
 pnl-dlg-remove-history = Historia cofania odwołuje się do tego nagrania. Usunięcie wyczyści historię cofania wszystkich playlist.
 pnl-dlg-remove-confirm = Usuń
+pnl-dlg-remove-in-line = Nagranie jest użyte w { $lines ->
+        [one] linii szczegółowej
+       *[other] liniach szczegółowych { $lines } playlist
+    }. Te części pokażą „brak nagrania” i nie zagrają.
+pnl-dlg-remove-in-lists = Nagranie jest użyte w { $lists ->
+        [one] zapisanej liście fragmentów
+       *[other] { $lists } zapisanych listach fragmentów
+    }. Te części pokażą „brak nagrania” i nie zagrają.
+pnl-dlg-remove-in-line-lists = Nagranie jest użyte w { $lines ->
+        [one] linii szczegółowej
+       *[other] liniach szczegółowych { $lines } playlist
+    } i w { $lists ->
+        [one] zapisanej liście fragmentów
+       *[other] { $lists } zapisanych listach fragmentów
+    }. Te części pokażą „brak nagrania” i nie zagrają.
+pnl-dlg-remove-anyway = Usuń mimo to
 pnl-dlg-export-title = Eksportuj playlistę
 pnl-dlg-export-text = Co ma zawierać plik?
 pnl-dlg-export-mods = Tylko zmiany
@@ -188,6 +204,8 @@ pnl-err-in-use-short = Nagranie jest użyte w playliście.
 pnl-err-name = Podaj nazwę playlisty (do 200 znaków).
 pnl-err-too-new = Ten plik playlisty pochodzi z nowszej wersji TeacherPlay.
 pnl-err-playlist = Błąd playlisty: { $error }
+pnl-err-export-too-large = Nie wyeksportowano playlisty: plik byłby za duży, żeby dało się go potem wczytać. Usuń część zapisanych fragmentów albo pozycji i spróbuj ponownie.
+pnl-err-import-too-large = Nie zaimportowano playlisty: plik jest za duży albo ma za dużo elementów.
 pnl-err-missing-file = Brak pliku „{ $name }” w bibliotece.
 
 ## Auto-podział na części
@@ -342,6 +360,8 @@ detail-part-caption = { $name } · część { $number } · { $length }
 detail-part-caption-short = { $name } · { $length }
 detail-part-missing = { $name } · brak nagrania – pomijana
 detail-skipped = Pominięto części bez nagrania: { $count }
+detail-part-unreadable = { $name } · nie można otworzyć – pomijana
+detail-skipped-unreadable = Pominięto części, których nie można odtworzyć: { $count }. Nie udało się otworzyć: { $names }.
 detail-nothing-to-play = Linia szczegółowa nie ma części do odtworzenia.
 detail-no-parts-selected = Zaznacz na widmie co najmniej jedną część z dźwiękiem.
 dl-title = Zapisane fragmenty

@@ -80,21 +80,25 @@ pub fn media_ids(store: &Store) -> HashSet<MediaId> {
 /// Po imporcie `.tpplaylist`: nagrania nowe w bibliotece (spoza `before`) muszą dać się
 /// otworzyć. Gdy któreś nie daje się otworzyć, zaimportowana playlista i jej nowe
 /// nagrania są usuwane, a wynik to powód odrzucenia.
+///
+/// Nowe są **wszystkie** nagrania dodane do biblioteki przez import, nie tylko nagrania
+/// pozycji: od formatu 2 paczka wnosi też nagrania używane wyłącznie przez linię
+/// szczegółową i zapisane listy fragmentów (W2 z przeglądu Fazy 9). Import działa jako
+/// zadanie w tle, gdy inne dodawanie plików czeka w kolejce, więc różnica `po − przed` to
+/// dokładnie nagrania z paczki.
 pub fn vet_imported_playlist(
     store: &Store,
     before: &HashSet<MediaId>,
     report: &ImportReport,
 ) -> Result<(), Rejected> {
-    let items = store
-        .items(report.playlist)
-        .map_err(|e| Rejected::Unreadable(e.to_string()))?;
-    let mut fresh: Vec<MediaId> = items
-        .iter()
-        .map(|i| i.media)
+    let mut fresh: Vec<MediaId> = store
+        .list_media()
+        .map_err(|e| Rejected::Unreadable(e.to_string()))?
+        .into_iter()
+        .map(|m| m.id)
         .filter(|m| !before.contains(m))
         .collect();
     fresh.sort_by_key(|m| m.0);
-    fresh.dedup();
     let mut rejected = None;
     for id in &fresh {
         let Ok(Some(media)) = store.media(*id) else {
@@ -108,7 +112,8 @@ pub fn vet_imported_playlist(
     let Some(rejected) = rejected else {
         return Ok(());
     };
-    // Sprzątanie: playlista bez historii, potem nagrania, których nic już nie używa.
+    // Sprzątanie: playlista bez historii (kaskadowo z linią i listami), potem wszystkie
+    // nowe nagrania – także te tylko z części linii i list.
     let _ = store.delete_playlist(report.playlist);
     for id in fresh {
         let _ = store.remove_media(id);
@@ -277,6 +282,78 @@ mod tests {
         let report = b.import_playlist(&ok_file).unwrap();
         assert_eq!(vet_imported_playlist(&b, &before, &report), Ok(()));
         assert_eq!(b.list_media().unwrap().len(), 1);
+    }
+
+    /// W2 (przegląd Fazy 9): nagranie, które nie jest pozycją, a tylko częścią linii
+    /// szczegółowej albo zapisanej listy, też przechodzi przez sondę; po odrzuceniu
+    /// w bibliotece nie zostaje żadne nagranie z paczki.
+    #[test]
+    fn import_playlisty_sprawdza_nagrania_linii_i_zapisanych_list() {
+        use tp_core::FrameRange;
+        use tp_store::{Command, ExportMode, NewDetailPart};
+
+        let src_data = tempfile::tempdir().unwrap();
+        let src = tempfile::tempdir().unwrap();
+        let mut a = store(src_data.path());
+        let good = a.import_file(&fixture("tone.wav")).unwrap().media;
+        let other_good = a.import_file(&fixture("tone.flac")).unwrap().media;
+        let range = FrameRange::new(0, 1000).unwrap();
+        let mut junk_media = Vec::new();
+        for (i, data) in [vec![0u8; 10_000], vec![0x5Au8; 8192]]
+            .into_iter()
+            .enumerate()
+        {
+            let junk = src.path().join(format!("smieci{i}.m4a"));
+            std::fs::write(&junk, data).unwrap();
+            junk_media.push(a.import_file(&junk).unwrap().media);
+        }
+
+        // Zła treść tylko w linii (pozycja to dobre nagranie) albo tylko w zapisanej
+        // liście (linia z innym dobrym nagraniem, które też nie jest pozycją).
+        for (case, bad) in junk_media.iter().enumerate() {
+            let pl = a.create_playlist(&format!("Lekcja {case}")).unwrap();
+            a.add_media_to_playlist(pl, good.id).unwrap();
+            let part = |m: MediaId| NewDetailPart::new(m, range);
+            if case == 0 {
+                a.execute(pl, Command::detail_add_parts([part(bad.id)], None))
+                    .unwrap();
+            } else {
+                a.execute(pl, Command::detail_add_parts([part(bad.id)], None))
+                    .unwrap();
+                a.execute(pl, Command::detail_list_save("Fragmenty 1"))
+                    .unwrap();
+                a.execute(pl, Command::detail_clear()).unwrap();
+                a.execute(pl, Command::detail_add_parts([part(other_good.id)], None))
+                    .unwrap();
+            }
+            let file = src.path().join(format!("lekcja{case}.tpplaylist"));
+            a.export_playlist(pl, &file, ExportMode::WithRecordings)
+                .unwrap();
+
+            let data = tempfile::tempdir().unwrap();
+            let mut b = store(data.path());
+            let before = media_ids(&b);
+            let report = b.import_playlist(&file).unwrap();
+            assert!(report.detail_items > 0, "{case}");
+            assert!(
+                matches!(
+                    vet_imported_playlist(&b, &before, &report),
+                    Err(Rejected::Unreadable(_))
+                ),
+                "{case}"
+            );
+            assert!(b.playlists().unwrap().is_empty(), "{case}");
+            assert!(b.list_media().unwrap().is_empty(), "{case}");
+            assert_eq!(library_files(&b), 0, "{case}: śmieci w library\\");
+
+            // Nagrania, które już były w bibliotece, zostają.
+            let kept = b.import_file(&fixture("tone.wav")).unwrap().media;
+            let before = media_ids(&b);
+            let report = b.import_playlist(&file).unwrap();
+            assert!(vet_imported_playlist(&b, &before, &report).is_err());
+            let left: Vec<MediaId> = b.list_media().unwrap().iter().map(|m| m.id).collect();
+            assert_eq!(left, vec![kept.id], "{case}");
+        }
     }
 
     #[test]

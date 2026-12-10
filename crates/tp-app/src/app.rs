@@ -96,6 +96,36 @@ fn load_error_text(i18n: &I18n, e: &LoadError) -> String {
     }
 }
 
+/// Operacja, przy której wystąpił błąd `tp-store` (dobór komunikatu).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum StoreOp {
+    Other,
+    /// Eksport `.tpplaylist`.
+    Export,
+    /// Import `.tpplaylist`.
+    Import,
+}
+
+/// Czytelny komunikat dla znanych błędów `tp-store` (bez tekstu technicznego);
+/// `None` – błąd ogólny (komunikat „Błąd playlisty”, szczegóły w dzienniku).
+fn known_store_error(i18n: &I18n, e: &tp_store::Error, op: StoreOp) -> Option<String> {
+    use tp_store::Error as E;
+    Some(match e {
+        E::VideoNotSupported => i18n.tr("err-video-not-supported"),
+        E::UnsupportedFormat(ext) => {
+            i18n.tr_args("err-unsupported-format", &[("ext", ext.as_str().into())])
+        }
+        E::MediaInUse => i18n.tr("pnl-err-in-use-short"),
+        E::InvalidName => i18n.tr("pnl-err-name"),
+        E::PlaylistFileTooNew { .. } => i18n.tr("pnl-err-too-new"),
+        // Eksport sprawdza dokument limitami importu (D1) – pliku, którego nie dałoby się
+        // wczytać, nie zapisuje.
+        E::PlaylistFileTooLarge(_) if op == StoreOp::Export => i18n.tr("pnl-err-export-too-large"),
+        E::PlaylistFileTooLarge(_) if op == StoreOp::Import => i18n.tr("pnl-err-import-too-large"),
+        _ => return None,
+    })
+}
+
 pub(crate) fn user_error(i18n: &I18n, key: &str, subject: Option<&str>) -> String {
     let subject = match subject {
         Some(s) if !s.trim().is_empty() => s.to_owned(),
@@ -383,16 +413,16 @@ impl TeacherPlayApp {
 
     /// Błąd z `tp-store` jako komunikat w bieżącym języku.
     fn store_error(&mut self, e: &tp_store::Error) {
+        self.store_error_in(e, StoreOp::Other);
+    }
+
+    /// Jak [`Self::store_error`], z rodzajem operacji (eksport i import playlisty mają
+    /// własne komunikaty, np. „plik za duży”).
+    fn store_error_in(&mut self, e: &tp_store::Error, op: StoreOp) {
         self.notice = None;
-        self.message = Some(match e {
-            tp_store::Error::VideoNotSupported => self.i18n.tr("err-video-not-supported"),
-            tp_store::Error::UnsupportedFormat(ext) => self
-                .i18n
-                .tr_args("err-unsupported-format", &[("ext", ext.as_str().into())]),
-            tp_store::Error::MediaInUse => self.i18n.tr("pnl-err-in-use-short"),
-            tp_store::Error::InvalidName => self.i18n.tr("pnl-err-name"),
-            tp_store::Error::PlaylistFileTooNew { .. } => self.i18n.tr("pnl-err-too-new"),
-            e => {
+        self.message = Some(match known_store_error(&self.i18n, e, op) {
+            Some(text) => text,
+            None => {
                 self.log(&format!("pnl-err-playlist: {e}"));
                 user_error(&self.i18n, "pnl-err-playlist", None)
             }
@@ -656,7 +686,8 @@ impl TeacherPlayApp {
                 self.open_playlist(Some(report.playlist));
                 self.info(text);
             }
-            JobResult::Exported(Err(e)) | JobResult::Imported(Err(e)) => self.store_error(&e),
+            JobResult::Exported(Err(e)) => self.store_error_in(&e, StoreOp::Export),
+            JobResult::Imported(Err(e)) => self.store_error_in(&e, StoreOp::Import),
             JobResult::ImportRejected(r) => {
                 self.notice = None;
                 self.message = Some(match r {
@@ -875,6 +906,8 @@ impl TeacherPlayApp {
         self.reload_schedule();
         // Inne granice części – zakresy zaznaczenia dla silnika od nowa.
         self.selection_changed();
+        // Podpisy „część N” na linii według nowego progu (D4; bez zapytań do bazy).
+        self.rebuild_line_rows();
     }
 
     fn set_tempo(&mut self, tempo: f64) {
@@ -1431,11 +1464,11 @@ impl TeacherPlayApp {
                         .tr_args("pnl-err-in-use", &[("names", names.join(", ").into())]),
                 );
             }
-            Ok(check) => {
+            Ok(RemovalCheck::Confirm(warnings)) => {
                 self.dialog = Some(Dialog::RemoveMedia {
                     file,
                     name,
-                    clears_history: check == RemovalCheck::NeedsHistoryClear,
+                    warnings,
                 });
             }
             Err(e) => self.store_error(&e),
@@ -2155,6 +2188,22 @@ mod error_text_tests {
                 load_error_text(&i18n, &LoadError::Video),
                 i18n.tr("err-video-not-supported")
             );
+            // Eksport za duży (D1): czytelny komunikat zamiast „Błąd playlisty”.
+            let too_large = tp_store::Error::PlaylistFileTooLarge("playlist.json");
+            let export = known_store_error(&i18n, &too_large, StoreOp::Export).unwrap();
+            assert_eq!(export, i18n.tr("pnl-err-export-too-large"));
+            let import = known_store_error(&i18n, &too_large, StoreOp::Import).unwrap();
+            assert_eq!(import, i18n.tr("pnl-err-import-too-large"));
+            for t in [&export, &import] {
+                assert!(
+                    !t.contains("playlist.json")
+                        && !t.contains('{')
+                        && t != &i18n.tr("pnl-err-playlist"),
+                    "{lang:?}: {t}"
+                );
+            }
+            assert_ne!(export, import);
+            assert!(known_store_error(&i18n, &too_large, StoreOp::Other).is_none());
             for key in ["err-data", "err-edit", "pnl-err-playlist", "upd-err-state"] {
                 let t = user_error(&i18n, key, None);
                 assert!(

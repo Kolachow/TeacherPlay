@@ -141,6 +141,22 @@ pnl-dlg-remove-title = Togli dalla libreria
 pnl-dlg-remove-text = Togliere «{ $name }» dalla libreria? La copia salvata della registrazione e la sua analisi verranno cancellate.
 pnl-dlg-remove-history = La cronologia di annullamento usa questa registrazione. Toglierla svuoterà la cronologia di tutte le playlist.
 pnl-dlg-remove-confirm = Togli
+pnl-dlg-remove-in-line = La registrazione è usata { $lines ->
+        [one] nella linea di dettaglio
+       *[other] nelle linee di dettaglio di { $lines } playlist
+    }. Quelle parti mostreranno «registrazione mancante» e non verranno riprodotte.
+pnl-dlg-remove-in-lists = La registrazione è usata { $lists ->
+        [one] in { $lists } elenco di frammenti salvato
+       *[other] in { $lists } elenchi di frammenti salvati
+    }. Quelle parti mostreranno «registrazione mancante» e non verranno riprodotte.
+pnl-dlg-remove-in-line-lists = La registrazione è usata { $lines ->
+        [one] nella linea di dettaglio
+       *[other] nelle linee di dettaglio di { $lines } playlist
+    } e { $lists ->
+        [one] in { $lists } elenco di frammenti salvato
+       *[other] in { $lists } elenchi di frammenti salvati
+    }. Quelle parti mostreranno «registrazione mancante» e non verranno riprodotte.
+pnl-dlg-remove-anyway = Togli comunque
 pnl-dlg-export-title = Esporta playlist
 pnl-dlg-export-text = Cosa deve contenere il file?
 pnl-dlg-export-mods = Solo modifiche
@@ -175,6 +191,8 @@ pnl-err-in-use-short = La registrazione è usata in una playlist.
 pnl-err-name = Inserisci il nome della playlist (max 200 caratteri).
 pnl-err-too-new = Questo file di playlist viene da una versione più recente di TeacherPlay.
 pnl-err-playlist = Errore playlist: { $error }
+pnl-err-export-too-large = La playlist non è stata esportata: il file sarebbe troppo grande per essere importato di nuovo. Elimina alcuni frammenti salvati o brani e riprova.
+pnl-err-import-too-large = La playlist non è stata importata: il file è troppo grande o contiene troppi elementi.
 pnl-err-missing-file = Manca il file «{ $name }» nella libreria.
 
 ## Auto split
@@ -329,6 +347,8 @@ detail-part-caption = { $name } · parte { $number } · { $length }
 detail-part-caption-short = { $name } · { $length }
 detail-part-missing = { $name } · registrazione mancante: saltata
 detail-skipped = Parti senza registrazione saltate: { $count }
+detail-part-unreadable = { $name } · impossibile aprire: saltata
+detail-skipped-unreadable = Parti saltate perché non riproducibili: { $count }. Impossibile aprire: { $names }.
 detail-nothing-to-play = La linea di dettaglio non ha parti da riprodurre.
 detail-no-parts-selected = Seleziona sulla forma d'onda almeno una parte con suono.
 dl-title = Frammenti salvati

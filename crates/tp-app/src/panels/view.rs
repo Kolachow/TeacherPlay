@@ -6,7 +6,7 @@ use eframe::egui::{self, vec2, Align2, RichText, Sense, TextStyle, Ui};
 use tp_i18n::I18n;
 use tp_store::{DetailListId, FileRef, PlaylistId, PlaylistRecord};
 
-use super::files::{file_menu_state, format_clock, FileRow};
+use super::files::{file_menu_state, format_clock, DetailUsage, FileRow, RemovalWarnings};
 use super::playlists::playlist_menu_state;
 use crate::controls::icons::Icon;
 use crate::layout_view::{panel_header, HeaderAction};
@@ -483,8 +483,8 @@ pub enum Dialog {
     RemoveMedia {
         file: FileRef,
         name: String,
-        /// Historia cofania odwołuje się do nagrania – zostanie wyczyszczona.
-        clears_history: bool,
+        /// Skutki usunięcia: czyszczenie historii, części linii i list bez nagrania.
+        warnings: RemovalWarnings,
     },
     ExportMode {
         id: PlaylistId,
@@ -519,6 +519,28 @@ pub enum DialogResult {
         id: PlaylistId,
         with_recordings: bool,
     },
+}
+
+/// Ostrzeżenie w oknie „Usuń z biblioteki”: gdzie linie szczegółowe i zapisane listy
+/// używają nagrania (`None` – nigdzie).
+pub fn detail_usage_text(i18n: &I18n, usage: DetailUsage) -> Option<String> {
+    let lines = ("lines", (usage.lines as i64).into());
+    let lists = ("lists", (usage.lists as i64).into());
+    match (usage.lines, usage.lists) {
+        (0, 0) => None,
+        (_, 0) => Some(i18n.tr_args("pnl-dlg-remove-in-line", &[lines])),
+        (0, _) => Some(i18n.tr_args("pnl-dlg-remove-in-lists", &[lists])),
+        _ => Some(i18n.tr_args("pnl-dlg-remove-in-line-lists", &[lines, lists])),
+    }
+}
+
+/// Przycisk potwierdzenia: „Usuń mimo to”, gdy części linii lub list stracą nagranie.
+pub fn remove_confirm_key(warnings: &RemovalWarnings) -> &'static str {
+    if warnings.detail.is_empty() {
+        "pnl-dlg-remove-confirm"
+    } else {
+        "pnl-dlg-remove-anyway"
+    }
 }
 
 /// Rysuje okno (modalne w sensie logiki: skróty klawiszowe są wtedy wyłączone).
@@ -607,12 +629,16 @@ pub fn show_dialog(ctx: &egui::Context, dialog: &mut Dialog, i18n: &I18n) -> Dia
                 Dialog::RemoveMedia {
                     file,
                     name,
-                    clears_history,
+                    warnings,
                 } => {
                     ui.label(
                         i18n.tr_args("pnl-dlg-remove-text", &[("name", name.as_str().into())]),
                     );
-                    if *clears_history {
+                    if let Some(text) = detail_usage_text(i18n, warnings.detail) {
+                        ui.add_space(4.0);
+                        ui.colored_label(ui.visuals().warn_fg_color, text);
+                    }
+                    if warnings.clears_history {
                         ui.add_space(4.0);
                         ui.colored_label(
                             ui.visuals().warn_fg_color,
@@ -621,12 +647,12 @@ pub fn show_dialog(ctx: &egui::Context, dialog: &mut Dialog, i18n: &I18n) -> Dia
                     }
                     ui.add_space(6.0);
                     ui.horizontal_wrapped(|ui| {
-                        let del = RichText::new(i18n.tr("pnl-dlg-remove-confirm"))
+                        let del = RichText::new(i18n.tr(remove_confirm_key(warnings)))
                             .color(ui.visuals().error_fg_color);
                         if ui.button(del).clicked() {
                             result = DialogResult::RemoveMedia {
                                 file: *file,
-                                clear_history: *clears_history,
+                                clear_history: warnings.clears_history,
                             };
                         }
                         if ui.button(i18n.tr("pnl-dlg-cancel")).clicked() {

@@ -8,23 +8,21 @@
 //! otwartym nagraniu; pierwsza czynność na widmie wczytuje nagranie z powrotem w tym
 //! miejscu ([`TeacherPlayApp::ensure_file_loaded`]).
 
-use std::collections::HashMap;
+use std::collections::HashSet;
 use std::path::PathBuf;
-use std::sync::Arc;
 
-use tp_audio::{PeakCache, PlaybackMode, PlaybackState, SeqPos};
-use tp_core::{
-    DetailItemId, FrameRange, LevelEnvelope, PlayFrom, Schedule, StartMarker, MAX_GAP_MS,
-};
+use tp_audio::{PlaybackMode, PlaybackState, SeqPos};
+use tp_core::{DetailItemId, FrameRange, PlayFrom, Schedule, StartMarker, MAX_GAP_MS};
 use tp_store::{
     Command, DetailEntry, DetailListId, MediaId, NewDetailPart, PlaylistId, RecordingState,
 };
 
 use super::TeacherPlayApp;
 use crate::detail::play::{
-    self, default_list_name, len_ms, part_number, play_target, recording_indices, summarize, Focus,
-    PlayTarget,
+    self, default_list_name, len_ms, load_skipping_unreadable, part_number, play_target,
+    recording_indices, summarize, Focus, PlayTarget,
 };
+use crate::detail::recordings::LineRecordings;
 use crate::detail::LineEvent;
 use crate::panels::{DetailListRow, DetailListsEvent, Dialog, PromptKind};
 use crate::waveform::labels::{format_duration, DurationText};
@@ -49,6 +47,7 @@ pub(super) struct LineRow {
     pub len_ms: u64,
     pub gap_ms: u32,
     pub color_index: usize,
+    /// Bez nagrania albo nagrania nie dało się otworzyć – pomijana przy odtwarzaniu.
     pub missing: bool,
 }
 
@@ -61,8 +60,13 @@ pub(super) struct DetailData {
     /// Są części z nagraniem (PLAY ma co grać).
     pub playable: bool,
     pub lists: Vec<DetailListRow>,
-    /// Widma nagrań z linii (z cache na dysku; `None` – brak cache albo pliku).
-    pub recordings: HashMap<MediaId, Option<WaveformData>>,
+    /// Części linii z bazy (podpisy liczone od nowa po zmianie progu ciszy bez zapytań).
+    pub entries: Vec<DetailEntry>,
+    /// Widma nagrań z linii (z cache widma na dysku, odświeżane – D4).
+    pub recordings: LineRecordings,
+    /// Nagrania, których ostatnie PLAY linii nie mogło otworzyć (D3) – ich części są
+    /// oznaczone i pomijane do następnej próby.
+    pub unreadable: HashSet<MediaId>,
 }
 
 impl TeacherPlayApp {
@@ -85,7 +89,29 @@ impl TeacherPlayApp {
             ),
             _ => (Vec::new(), None, Vec::new()),
         };
-        self.load_recordings(&entries);
+        self.detail.entries = entries;
+        self.rebuild_line_rows();
+        self.detail.start = start;
+        if self
+            .list_selected
+            .is_some_and(|id| !lists.iter().any(|l: &DetailListRow| l.id == id))
+        {
+            self.list_selected = None;
+        }
+        self.detail.lists = lists;
+        self.update_sequence();
+    }
+
+    /// Wiersze linii (podpisy, długości, oznaczenia) z zapamiętanych części – po odświeżeniu
+    /// z bazy, po zmianie progu ciszy (numery części) i po próbie odtworzenia.
+    pub(super) fn rebuild_line_rows(&mut self) {
+        let params = self.silence_params();
+        if let Some(store) = self.store.as_ref() {
+            self.detail
+                .recordings
+                .refresh(store, &self.detail.entries, &params);
+        }
+        let entries = std::mem::take(&mut self.detail.entries);
         let hashes: Vec<&str> = entries.iter().map(|e| e.item.recording.as_str()).collect();
         let colors = recording_indices(&hashes);
         let rows: Vec<LineRow> = entries
@@ -111,17 +137,11 @@ impl TeacherPlayApp {
                 ],
             )
         };
-        self.detail.playable = rows.iter().any(|r| !r.missing);
+        // Części nagrań, których nie dało się otworzyć, też liczą się jako „do zagrania” –
+        // PLAY linii próbuje je otworzyć ponownie (np. po doinstalowaniu kodeka).
+        self.detail.playable = entries.iter().any(|e| e.state == RecordingState::Ready);
         self.detail.rows = rows;
-        self.detail.start = start;
-        if self
-            .list_selected
-            .is_some_and(|id| !lists.iter().any(|l: &DetailListRow| l.id == id))
-        {
-            self.list_selected = None;
-        }
-        self.detail.lists = lists;
-        self.update_sequence();
+        self.detail.entries = entries;
     }
 
     fn duration_text(&self, ms: u64) -> String {
@@ -132,10 +152,7 @@ impl TeacherPlayApp {
     }
 
     fn line_row(&self, e: &DetailEntry, color_index: usize) -> LineRow {
-        let data = e
-            .media
-            .and_then(|m| self.detail.recordings.get(&m))
-            .and_then(Option::as_ref);
+        let data = e.media.and_then(|m| self.detail.recordings.get(m));
         let sample_rate = data.map(WaveformData::sample_rate).or_else(|| {
             let store = self.store.as_ref()?;
             store
@@ -145,11 +162,15 @@ impl TeacherPlayApp {
                 .and_then(|r| r.info.map(|i| i.sample_rate))
         });
         let len_ms = len_ms(e.item.range, sample_rate.unwrap_or(48_000));
-        let missing = e.state != RecordingState::Ready;
+        let unreadable = e.media.is_some_and(|m| self.detail.unreadable.contains(&m));
+        let missing = e.state != RecordingState::Ready || unreadable;
         let name = e.name.as_str();
-        let caption = if missing {
+        let caption = if e.state != RecordingState::Ready {
             self.i18n
                 .tr_args("detail-part-missing", &[("name", name.into())])
+        } else if unreadable {
+            self.i18n
+                .tr_args("detail-part-unreadable", &[("name", name.into())])
         } else {
             match data.and_then(|d| part_number(d.segments(), e.item.range)) {
                 Some(n) => self.i18n.tr_args(
@@ -178,32 +199,6 @@ impl TeacherPlayApp {
             gap_ms: e.item.gap_after_ms,
             color_index,
             missing,
-        }
-    }
-
-    /// Widma nagrań linii z cache na dysku (bez dekodowania; brak cache = bez przebiegu).
-    fn load_recordings(&mut self, entries: &[DetailEntry]) {
-        let params = self.silence_params();
-        for e in entries {
-            let Some(media) = e.media.filter(|_| e.state == RecordingState::Ready) else {
-                continue;
-            };
-            if self.detail.recordings.contains_key(&media) {
-                continue;
-            }
-            let data = self.store.as_ref().and_then(|store| {
-                let rec = store.media(media).ok().flatten()?;
-                let peaks = PeakCache::load(&store.peaks_path(&rec)).ok()?;
-                let envelope = LevelEnvelope::new(
-                    peaks.rms_db(),
-                    peaks.window_frames(),
-                    peaks.sample_rate(),
-                    peaks.total_frames(),
-                );
-                let schedule = Schedule::build(&envelope.detect(&params), &[]);
-                Some(WaveformData::new(Arc::new(peaks), &schedule))
-            });
-            self.detail.recordings.insert(media, data);
         }
     }
 
@@ -258,32 +253,74 @@ impl TeacherPlayApp {
             Some(s) => s.resume,
             None => self.player.source_position(),
         };
-        let segs = play::seq_segments(&plan);
-        if let Err(e) = self.player.load_sequence(&segs, SeqPos::Time(0)) {
-            let name = plan
-                .segments
-                .get(e.segment)
-                .and_then(|s| s.path.file_name())
-                .map(|n| n.to_string_lossy().into_owned());
-            self.error("err-open-file", name.as_deref(), format!("{e:?}"));
+        // Nagranie, którego nie da się otworzyć, nie blokuje linii (D3): jego części są
+        // pomijane jak brakujące i oznaczone; jeden komunikat na całe PLAY.
+        let player = &mut self.player;
+        let load = load_skipping_unreadable(&plan.segments, |segs| {
+            player.load_sequence(segs, SeqPos::Time(0))
+        });
+        for (i, e) in load.errors.iter().enumerate() {
+            let path = load.unreadable.get(i).map(|p| p.display().to_string());
+            self.log(&format!(
+                "err-open-file: {}: {e}",
+                path.as_deref().unwrap_or("-")
+            ));
+        }
+        self.mark_unreadable(&plan.segments, &load.unreadable);
+        let unreadable_parts = load.skipped(&plan.segments);
+        let names = self.recording_names(&plan.segments, &load.unreadable);
+        if load.loaded.is_none() {
             self.seq = None;
             self.reload_file_at(resume);
+            self.notice = None;
+            self.message = Some(crate::app::user_error(
+                &self.i18n,
+                "err-open-file",
+                Some(&names),
+            ));
             return;
         }
         self.seq = Some(SeqInfo {
-            items: plan.segments.iter().map(|s| s.item).collect(),
-            paths: plan.segments.iter().map(|s| s.path.clone()).collect(),
+            items: load.segments.iter().map(|s| s.item).collect(),
+            paths: load.segments.iter().map(|s| s.path.clone()).collect(),
             resume,
         });
         self.player.play();
-        if plan.skipped.is_empty() {
+        let skipped = (plan.skipped.len() + unreadable_parts) as i64;
+        if unreadable_parts > 0 {
+            self.info(self.i18n.tr_args(
+                "detail-skipped-unreadable",
+                &[("count", skipped.into()), ("names", names.into())],
+            ));
+        } else if skipped > 0 {
+            self.info(
+                self.i18n
+                    .tr_args("detail-skipped", &[("count", skipped.into())]),
+            );
+        } else {
             self.message = None;
             self.notice = None;
-        } else {
-            self.info(self.i18n.tr_args(
-                "detail-skipped",
-                &[("count", (plan.skipped.len() as i64).into())],
-            ));
+        }
+    }
+
+    /// Zapamiętuje nagrania, których nie dało się otworzyć (oznaczenie części na linii);
+    /// każda próba PLAY linii zaczyna od czystej listy.
+    fn mark_unreadable(&mut self, plan: &[tp_core::SequenceSegment], paths: &[PathBuf]) {
+        let bad_items: HashSet<DetailItemId> = plan
+            .iter()
+            .filter(|s| paths.contains(&s.path))
+            .map(|s| s.item)
+            .collect();
+        let unreadable: HashSet<MediaId> = self
+            .detail
+            .entries
+            .iter()
+            .filter(|e| bad_items.contains(&e.item.id))
+            .filter_map(|e| e.media)
+            .collect();
+        if unreadable != self.detail.unreadable {
+            self.detail.unreadable = unreadable;
+            self.rebuild_line_rows();
         }
     }
 
@@ -300,15 +337,68 @@ impl TeacherPlayApp {
             self.ensure_file_loaded();
             return;
         };
-        match self.player.set_sequence(&play::seq_segments(&plan)) {
-            Ok(_) => {
-                if let Some(seq) = self.seq.as_mut() {
-                    seq.items = plan.segments.iter().map(|s| s.item).collect();
-                    seq.paths = plan.segments.iter().map(|s| s.path.clone()).collect();
-                }
-            }
-            Err(_) => self.ensure_file_loaded(),
+        // Nagrania, których nie dało się otworzyć, zostają pominięte (D3); nowe złe
+        // nagranie dopisane w trakcie też – bez komunikatu przy każdej zmianie linii.
+        let bad = self.unreadable_paths(&plan.segments);
+        let segments: Vec<tp_core::SequenceSegment> = plan
+            .segments
+            .iter()
+            .filter(|s| !bad.contains(&s.path))
+            .cloned()
+            .collect();
+        let player = &mut self.player;
+        let load = load_skipping_unreadable(&segments, |segs| player.set_sequence(segs));
+        if load.loaded.is_none() {
+            self.ensure_file_loaded();
+            return;
         }
+        if !load.unreadable.is_empty() {
+            let mut all: Vec<PathBuf> = bad.into_iter().collect();
+            all.extend(load.unreadable.iter().cloned());
+            self.mark_unreadable(&plan.segments, &all);
+        }
+        if let Some(seq) = self.seq.as_mut() {
+            seq.items = load.segments.iter().map(|s| s.item).collect();
+            seq.paths = load.segments.iter().map(|s| s.path.clone()).collect();
+        }
+    }
+
+    /// Nazwy nagrań (zapamiętane przy dodaniu części) dla plików z biblioteki – do
+    /// komunikatu; plik w bibliotece ma nazwę z hasha treści.
+    fn recording_names(&self, plan: &[tp_core::SequenceSegment], paths: &[PathBuf]) -> String {
+        paths
+            .iter()
+            .map(|p| {
+                plan.iter()
+                    .filter(|s| &s.path == p)
+                    .find_map(|s| self.detail.entries.iter().find(|e| e.item.id == s.item))
+                    .map_or_else(
+                        || {
+                            p.file_name().map_or_else(
+                                || p.display().to_string(),
+                                |n| n.to_string_lossy().into_owned(),
+                            )
+                        },
+                        |e| e.name.clone(),
+                    )
+            })
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
+
+    /// Pliki nagrań oznaczonych jako nieotwieralne (wśród odcinków planu).
+    fn unreadable_paths(&self, plan: &[tp_core::SequenceSegment]) -> HashSet<PathBuf> {
+        let bad_items: HashSet<DetailItemId> = self
+            .detail
+            .entries
+            .iter()
+            .filter(|e| e.media.is_some_and(|m| self.detail.unreadable.contains(&m)))
+            .map(|e| e.item.id)
+            .collect();
+        plan.iter()
+            .filter(|s| bad_items.contains(&s.item))
+            .map(|s| s.path.clone())
+            .collect()
     }
 
     /// Tylko zaznaczone części i pauzy (`Player::play_ranges_from`). `from_start` – od

@@ -139,6 +139,22 @@ pnl-dlg-remove-title = Remove from library
 pnl-dlg-remove-text = Remove "{ $name }" from the library? The stored copy of the recording and its analysis will be deleted.
 pnl-dlg-remove-history = The undo history refers to this recording. Removing it clears the undo history of all playlists.
 pnl-dlg-remove-confirm = Remove
+pnl-dlg-remove-in-line = The recording is used in { $lines ->
+        [one] the detail line
+       *[other] the detail lines of { $lines } playlists
+    }. Those parts will show “recording missing” and will not play.
+pnl-dlg-remove-in-lists = The recording is used in { $lists ->
+        [one] { $lists } saved fragment list
+       *[other] { $lists } saved fragment lists
+    }. Those parts will show “recording missing” and will not play.
+pnl-dlg-remove-in-line-lists = The recording is used in { $lines ->
+        [one] the detail line
+       *[other] the detail lines of { $lines } playlists
+    } and in { $lists ->
+        [one] { $lists } saved fragment list
+       *[other] { $lists } saved fragment lists
+    }. Those parts will show “recording missing” and will not play.
+pnl-dlg-remove-anyway = Remove anyway
 pnl-dlg-export-title = Export playlist
 pnl-dlg-export-text = What should the file contain?
 pnl-dlg-export-mods = Changes only
@@ -173,6 +189,8 @@ pnl-err-in-use-short = The recording is used in a playlist.
 pnl-err-name = Enter a playlist name (up to 200 characters).
 pnl-err-too-new = This playlist file comes from a newer version of TeacherPlay.
 pnl-err-playlist = Playlist error: { $error }
+pnl-err-export-too-large = The playlist was not exported: the file would be too large to import again. Remove some saved fragments or items and try again.
+pnl-err-import-too-large = The playlist was not imported: the file is too large or has too many elements.
 pnl-err-missing-file = The file "{ $name }" is missing from the library.
 
 ## Automatic split into parts
@@ -327,6 +345,8 @@ detail-part-caption = { $name } · part { $number } · { $length }
 detail-part-caption-short = { $name } · { $length }
 detail-part-missing = { $name } · recording missing – skipped
 detail-skipped = Skipped parts with no recording: { $count }
+detail-part-unreadable = { $name } · cannot be opened – skipped
+detail-skipped-unreadable = Skipped parts that cannot be played: { $count }. Could not open: { $names }.
 detail-nothing-to-play = The detail line has no parts to play.
 detail-no-parts-selected = Select at least one part with sound on the waveform.
 dl-title = Saved fragments

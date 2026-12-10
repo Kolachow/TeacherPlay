@@ -61,6 +61,15 @@ Wagi (jak w `review-faza7.md`):
   ma o tym wprost uprzedzić. Można też zablokować usunięcie jak przy `MediaInUse`. Dodać test
   `panels::ops` dla nagrania używanego tylko w linii i tylko w zapisanej liście.
 
+- **Poprawione (`rust-dev`, 10.12.2026):** `check_removal` liczy też części linii i list
+  (`ops::detail_usage`: `detail_references_media`, potem linie playlist i zapisane listy).
+  `RemovalCheck::Confirm(RemovalWarnings { clears_history, detail: DetailUsage { lines, lists } })`;
+  okno mówi, gdzie nagranie jest użyte (`pnl-dlg-remove-in-line`/`-in-lists`/`-in-line-lists`),
+  przycisk „Usuń mimo to” (`pnl-dlg-remove-anyway`) i „Anuluj”; po zgodzie części pokazują
+  „brak nagrania”. Testy: `tp-app --test panels_store`
+  `usuwanie_z_biblioteki_uprzedza_o_linii_i_zapisanych_listach`,
+  `tekst_okna_usuwania_mowi_gdzie_nagranie_jest_uzyte`.
+
 ### W2. Import `.tpplaylist`: nagrania używane tylko w linii szczegółowej albo w zapisanych listach omijają sondę treści (wideo) i zostają w bibliotece po odrzuceniu importu
 
 - **Pliki:**
@@ -87,6 +96,11 @@ Wagi (jak w `review-faza7.md`):
   nagrania spoza `before`, czyli `media_ids(store) − before`, a nie tylko nagrania pozycji. Te
   same nagrania sprzątać po odrzuceniu. Dodać test w `intake.rs` z linią lub listą wskazującą
   nagranie, które nie jest pozycją (wideo i plik nieczytelny).
+
+- **Poprawione (`rust-dev`, 10.12.2026):** `vet_imported_playlist` sonduje wszystkie nagrania
+  dodane przez import (`list_media − before`), także te tylko z linii i list; po odrzuceniu
+  usuwa playlistę (kaskadowo linię i listy) i wszystkie te nagrania z `library\`. Test:
+  `tp-app intake::tests::import_playlisty_sprawdza_nagrania_linii_i_zapisanych_list`.
 
 ---
 
@@ -155,6 +169,16 @@ Wagi (jak w `review-faza7.md`):
   segmentu i tak niesie jego numer (`SequenceError::segment`), więc można je zgłosić
   w `skipped` i grać resztę.
 
+- **Poprawione (`rust-dev`, 10.12.2026):** `detail::play::load_skipping_unreadable` – odcinki
+  nagrania, którego nie da się otworzyć, są pomijane wszystkie naraz (każdy plik próbowany raz),
+  reszta linii gra; części oznaczone `detail-part-unreadable`, jeden komunikat
+  `detail-skipped-unreadable` (liczba i nazwy nagrań), błędy do dziennika; to samo przy zmianie
+  linii w trakcie (`set_sequence`). Przy okazji punkt z D2: `engine/sequence.rs` sumuje długości
+  bez przepełnienia (segment przycinany do końca osi, nasycenie w `end`/`gap_end`/`time_of`/
+  `map_time`, bez alokacji). Testy: `tp-app detail::play::tests::linia_gra_mimo_nagrania_ktorego_nie_da_sie_otworzyc`,
+  `--test detail_markers_store` `linia_gra_mimo_uszkodzonego_nagrania`,
+  `tp-audio engine::sequence::tests::dlugie_zakresy_bez_przepelnienia_sumy`.
+
 ### D4. Pamięć podręczna widm nagrań linii nigdy się nie unieważnia
 
 - **Pliki:** `crates/tp-app/src/app/detail_ops.rs:185-208` (`load_recordings`: wpis `None` albo
@@ -168,6 +192,12 @@ Wagi (jak w `review-faza7.md`):
      otwieranej playlisty.
 - **Propozycja:** czyścić wpisy przy zmianie progu ciszy i po zbudowaniu cache widma nagrania;
   `None` traktować jako „spróbuj ponownie”. Ograniczyć pamięć do nagrań bieżącej linii i list.
+
+- **Poprawione (`rust-dev`, 10.12.2026):** `detail::recordings::LineRecordings` – wpis ważny,
+  dopóki plik `.peaks` ma ten sam rozmiar i czas zmiany; brak cache nie jest zapamiętywany
+  (ponowna próba przy odświeżeniu), zmiana progu ciszy przelicza podział z poziomów w pamięci
+  (`set_silence` → `rebuild_line_rows`), pamięć tylko dla nagrań bieżącej linii. Test:
+  `tp-app --test detail_markers_store` `widma_linii_odswiezaja_sie_po_pojawieniu_i_zmianie_cache`.
 
 ---
 

@@ -4,7 +4,7 @@
 
 use std::path::PathBuf;
 
-use tp_app::panels::files::{self, RemovalCheck};
+use tp_app::panels::files::{self, DetailUsage, RemovalCheck, RemovalWarnings};
 use tp_app::panels::ops;
 use tp_app::waveform::view::TimeView;
 use tp_core::PauseAction;
@@ -199,7 +199,10 @@ fn usuwanie_z_biblioteki_sprawdza_playlisty_i_historie() {
     ops::remove_item(&mut e.store, item).unwrap();
     assert_eq!(
         ops::check_removal(&e.store, e.a).unwrap(),
-        RemovalCheck::NeedsHistoryClear
+        RemovalCheck::Confirm(RemovalWarnings {
+            clears_history: true,
+            detail: DetailUsage::default()
+        })
     );
     // Bez zgody na czyszczenie nic się nie dzieje.
     assert!(ops::delete_media(&mut e.store, e.a, false).is_err());
@@ -215,7 +218,136 @@ fn usuwanie_z_biblioteki_sprawdza_playlisty_i_historie() {
     // Drugie nagranie nigdzie nieużywane – wolne.
     assert_eq!(
         ops::check_removal(&e.store, e.b).unwrap(),
-        RemovalCheck::Free
+        RemovalCheck::Confirm(RemovalWarnings::default())
+    );
+}
+
+/// W1 (przegląd Fazy 9): nagranie używane tylko w linii szczegółowej albo w zapisanych
+/// listach fragmentów – okno usuwania mówi, gdzie jest użyte; usunięcie dopiero po
+/// zgodzie, a potem części pokazują „brak nagrania”.
+#[test]
+fn usuwanie_z_biblioteki_uprzedza_o_linii_i_zapisanych_listach() {
+    use tp_core::FrameRange;
+    use tp_store::{NewDetailPart, RecordingState};
+
+    let mut e = env();
+    let range = FrameRange::new(11_025, 55_125).unwrap();
+    let pl = e.store.create_playlist("P").unwrap();
+    let item = e
+        .store
+        .add_media_to_playlist(pl, e.a)
+        .unwrap()
+        .created_items[0];
+    e.store
+        .execute(
+            pl,
+            Command::detail_add_parts([NewDetailPart::new(e.a, range)], None),
+        )
+        .unwrap();
+    e.store
+        .execute(pl, Command::detail_list_save("Fragmenty 1"))
+        .unwrap();
+    e.store
+        .execute(pl, Command::detail_list_save("Fragmenty 2"))
+        .unwrap();
+    // Druga playlista: nagranie tylko w jej linii (bez pozycji).
+    let other = e.store.create_playlist("Q").unwrap();
+    e.store
+        .execute(
+            other,
+            Command::detail_add_parts([NewDetailPart::new(e.a, range)], None),
+        )
+        .unwrap();
+    // Pozycja usunięta – linia i listy zostają (jak w projekcie).
+    ops::remove_item(&mut e.store, item).unwrap();
+    e.store.clear_history(pl).unwrap();
+    e.store.clear_history(other).unwrap();
+
+    assert_eq!(
+        ops::check_removal(&e.store, e.a).unwrap(),
+        RemovalCheck::Confirm(RemovalWarnings {
+            clears_history: false,
+            detail: DetailUsage { lines: 2, lists: 2 }
+        })
+    );
+    // Tylko zapisane listy.
+    e.store.execute(pl, Command::detail_clear()).unwrap();
+    e.store.execute(other, Command::detail_clear()).unwrap();
+    e.store.clear_history(pl).unwrap();
+    e.store.clear_history(other).unwrap();
+    assert_eq!(
+        ops::detail_usage(&e.store, e.a).unwrap(),
+        DetailUsage { lines: 0, lists: 2 }
+    );
+    // Tylko linia.
+    let lists = e.store.detail_lists(pl).unwrap();
+    e.store
+        .execute(pl, Command::detail_list_load(lists[0].id))
+        .unwrap();
+    for l in &lists {
+        e.store
+            .execute(pl, Command::detail_list_remove(l.id))
+            .unwrap();
+    }
+    e.store.clear_history(pl).unwrap();
+    assert_eq!(
+        ops::detail_usage(&e.store, e.a).unwrap(),
+        DetailUsage { lines: 1, lists: 0 }
+    );
+    // Drugie nagranie nigdzie nieużywane.
+    assert!(ops::detail_usage(&e.store, e.b).unwrap().is_empty());
+
+    // Zgoda („Usuń mimo to”): nagranie znika, linia pokazuje „brak nagrania”.
+    ops::delete_media(&mut e.store, e.a, false).unwrap();
+    assert!(e.store.media(e.a).unwrap().is_none());
+    let entries = e.store.detail_entries(pl).unwrap();
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].state, RecordingState::NotInLibrary);
+}
+
+#[test]
+fn tekst_okna_usuwania_mowi_gdzie_nagranie_jest_uzyte() {
+    use tp_app::panels::view::{detail_usage_text, remove_confirm_key};
+    use tp_i18n::{I18n, Language};
+
+    let both = DetailUsage { lines: 1, lists: 2 };
+    for lang in Language::ALL {
+        let i18n = I18n::new(lang);
+        assert_eq!(detail_usage_text(&i18n, DetailUsage::default()), None);
+        let mut texts = Vec::new();
+        for usage in [
+            DetailUsage { lines: 1, lists: 0 },
+            DetailUsage { lines: 3, lists: 0 },
+            DetailUsage { lines: 0, lists: 1 },
+            DetailUsage { lines: 0, lists: 2 },
+            both,
+        ] {
+            let t = detail_usage_text(&i18n, usage).unwrap();
+            assert!(!t.contains('{') && !t.contains("pnl-"), "{lang:?}: {t}");
+            texts.push(t);
+        }
+        // Liczby list są w tekście; wszystkie warianty różne.
+        assert!(texts[3].contains('2') && texts[4].contains('2'), "{lang:?}");
+        assert!(texts[1].contains('3'), "{lang:?}");
+        let mut unique = texts.clone();
+        unique.sort();
+        unique.dedup();
+        assert_eq!(unique.len(), texts.len(), "{lang:?}: {texts:?}");
+    }
+    let pl = I18n::new(Language::Pl);
+    assert_eq!(
+        detail_usage_text(&pl, both).unwrap(),
+        "Nagranie jest użyte w linii szczegółowej i w 2 zapisanych listach \
+         fragmentów. Te części pokażą „brak nagrania” i nie zagrają."
+    );
+    let warn = RemovalWarnings {
+        clears_history: false,
+        detail: both,
+    };
+    assert_eq!(pl.tr(remove_confirm_key(&warn)), "Usuń mimo to");
+    assert_eq!(
+        pl.tr(remove_confirm_key(&RemovalWarnings::default())),
+        "Usuń"
     );
 }
 

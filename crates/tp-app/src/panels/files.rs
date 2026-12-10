@@ -189,18 +189,47 @@ pub fn file_menu_state(panel_len: usize, index: usize, busy: bool) -> FileMenuSt
 pub enum RemovalCheck {
     /// Nagranie jest w playlistach (podane nazwy) – nie wolno usuwać.
     InPlaylists(Vec<String>),
-    /// Historia cofania odwołuje się do nagrania – ostrzeż i wyczyść historię.
-    NeedsHistoryClear,
-    Free,
+    /// Można usunąć po potwierdzeniu w oknie; okno mówi o podanych skutkach.
+    Confirm(RemovalWarnings),
 }
 
-pub fn removal_check(playlists_using: Vec<String>, history_references: bool) -> RemovalCheck {
+/// Skutki usunięcia nagrania z biblioteki, o których okno potwierdzenia uprzedza.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct RemovalWarnings {
+    /// Historia cofania odwołuje się do nagrania – zostanie wyczyszczona.
+    pub clears_history: bool,
+    /// Linie szczegółowe i zapisane listy z częściami tego nagrania (pokażą „brak
+    /// nagrania”).
+    pub detail: DetailUsage,
+}
+
+/// Gdzie części linii szczegółowej używają nagrania (przegląd Fazy 9, W1).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct DetailUsage {
+    /// Playlisty, których bieżąca linia szczegółowa ma części tego nagrania.
+    pub lines: usize,
+    /// Zapisane listy fragmentów (wszystkich playlist) z częściami tego nagrania.
+    pub lists: usize,
+}
+
+impl DetailUsage {
+    pub fn is_empty(&self) -> bool {
+        self.lines == 0 && self.lists == 0
+    }
+}
+
+pub fn removal_check(
+    playlists_using: Vec<String>,
+    history_references: bool,
+    detail: DetailUsage,
+) -> RemovalCheck {
     if !playlists_using.is_empty() {
         RemovalCheck::InPlaylists(playlists_using)
-    } else if history_references {
-        RemovalCheck::NeedsHistoryClear
     } else {
-        RemovalCheck::Free
+        RemovalCheck::Confirm(RemovalWarnings {
+            clears_history: history_references,
+            detail,
+        })
     }
 }
 
@@ -312,12 +341,26 @@ mod tests {
 
     #[test]
     fn usuwanie_z_biblioteki() {
+        let detail = DetailUsage { lines: 1, lists: 2 };
         assert_eq!(
-            removal_check(vec!["A".into()], true),
+            removal_check(vec!["A".into()], true, detail),
             RemovalCheck::InPlaylists(vec!["A".into()])
         );
-        assert_eq!(removal_check(vec![], true), RemovalCheck::NeedsHistoryClear);
-        assert_eq!(removal_check(vec![], false), RemovalCheck::Free);
+        assert_eq!(
+            removal_check(vec![], true, DetailUsage::default()),
+            RemovalCheck::Confirm(RemovalWarnings {
+                clears_history: true,
+                detail: DetailUsage::default()
+            })
+        );
+        assert_eq!(
+            removal_check(vec![], false, detail),
+            RemovalCheck::Confirm(RemovalWarnings {
+                clears_history: false,
+                detail
+            })
+        );
+        assert!(DetailUsage::default().is_empty() && !detail.is_empty());
     }
 
     #[test]

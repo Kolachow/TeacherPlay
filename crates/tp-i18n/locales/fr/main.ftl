@@ -141,6 +141,22 @@ pnl-dlg-remove-title = Retirer de la bibliothèque
 pnl-dlg-remove-text = Retirer « { $name } » de la bibliothèque ? La copie enregistrée et son analyse seront effacées.
 pnl-dlg-remove-history = L'historique d'annulation utilise cet enregistrement. Le retirer videra l'historique de toutes les playlists.
 pnl-dlg-remove-confirm = Retirer
+pnl-dlg-remove-in-line = L'enregistrement est utilisé { $lines ->
+        [one] dans la ligne de détail
+       *[other] dans les lignes de détail de { $lines } playlists
+    }. Ces parties afficheront « enregistrement manquant » et ne seront pas lues.
+pnl-dlg-remove-in-lists = L'enregistrement est utilisé { $lists ->
+        [one] dans { $lists } liste d'extraits enregistrée
+       *[other] dans { $lists } listes d'extraits enregistrées
+    }. Ces parties afficheront « enregistrement manquant » et ne seront pas lues.
+pnl-dlg-remove-in-line-lists = L'enregistrement est utilisé { $lines ->
+        [one] dans la ligne de détail
+       *[other] dans les lignes de détail de { $lines } playlists
+    } et { $lists ->
+        [one] dans { $lists } liste d'extraits enregistrée
+       *[other] dans { $lists } listes d'extraits enregistrées
+    }. Ces parties afficheront « enregistrement manquant » et ne seront pas lues.
+pnl-dlg-remove-anyway = Retirer quand même
 pnl-dlg-export-title = Exporter la playlist
 pnl-dlg-export-text = Que doit contenir le fichier ?
 pnl-dlg-export-mods = Modifications seules
@@ -175,6 +191,8 @@ pnl-err-in-use-short = L'enregistrement est utilisé dans une playlist.
 pnl-err-name = Saisissez un nom de playlist (200 caractères max.).
 pnl-err-too-new = Ce fichier de playlist vient d'une version plus récente de TeacherPlay.
 pnl-err-playlist = Erreur de playlist : { $error }
+pnl-err-export-too-large = La playlist n'a pas été exportée : le fichier serait trop volumineux pour être réimporté. Supprimez quelques extraits enregistrés ou éléments, puis réessayez.
+pnl-err-import-too-large = La playlist n'a pas été importée : le fichier est trop volumineux ou contient trop d'éléments.
 pnl-err-missing-file = Le fichier « { $name } » manque dans la bibliothèque.
 
 ## Auto split
@@ -329,6 +347,8 @@ detail-part-caption = { $name } · partie { $number } · { $length }
 detail-part-caption-short = { $name } · { $length }
 detail-part-missing = { $name } · enregistrement manquant, ignoré
 detail-skipped = Parties sans enregistrement ignorées : { $count }
+detail-part-unreadable = { $name } · impossible à ouvrir, ignoré
+detail-skipped-unreadable = Parties illisibles ignorées : { $count }. Impossible d'ouvrir : { $names }.
 detail-nothing-to-play = La ligne de détail n'a aucune partie à lire.
 detail-no-parts-selected = Sélectionnez au moins une partie avec du son sur la forme d'onde.
 dl-title = Extraits enregistrés

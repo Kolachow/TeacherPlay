@@ -3,12 +3,13 @@
 //! `Store`, które z niego korzystają); tworzenie i usuwanie playlist oraz jej kolejność
 //! nie są krokami cofania (patrz PROGRESS.md, Faza 2).
 
+use tp_core::DetailLine;
 use tp_store::{
     Command, CommandKind, Edit, Error, FileRef, ItemId, MediaHistory, MediaId, Outcome, PlaylistId,
     Result, Store,
 };
 
-use super::files::{playlists_using_media, removal_check, RemovalCheck};
+use super::files::{playlists_using_media, removal_check, DetailUsage, RemovalCheck};
 
 /// Klucz Fluent komunikatu „historia odwołuje się do nagrania”; niesiony w
 /// `Error::HistoryMismatch`, okno tłumaczy go przy wyświetlaniu.
@@ -114,12 +115,43 @@ pub fn move_item(store: &mut Store, item: ItemId, index: usize) -> Result<Outcom
     )
 }
 
-/// Sprawdza, czy nagranie można usunąć z biblioteki (patrz [`RemovalCheck`]).
+/// Sprawdza, czy nagranie można usunąć z biblioteki (patrz [`RemovalCheck`]): playlisty,
+/// historia cofania oraz linie szczegółowe i zapisane listy fragmentów (W1 z przeglądu
+/// Fazy 9 – ich części po usunięciu pokazują „brak nagrania”, więc okno o tym uprzedza).
 pub fn check_removal(store: &Store, media: MediaId) -> Result<RemovalCheck> {
     Ok(removal_check(
         playlists_using_media(store, media),
         store.history_references_media(media)?,
+        detail_usage(store, media)?,
     ))
+}
+
+/// Ile linii szczegółowych (playlist) i zapisanych list fragmentów ma części nagrania.
+pub fn detail_usage(store: &Store, media: MediaId) -> Result<DetailUsage> {
+    let mut usage = DetailUsage::default();
+    // Szybka odpowiedź z indeksu bazy – zwykle nagranie nie jest w żadnej linii.
+    if !store.detail_references_media(media)? {
+        return Ok(usage);
+    }
+    let Some(rec) = store.media(media)? else {
+        return Ok(usage);
+    };
+    let uses = |line: &DetailLine| {
+        line.items
+            .iter()
+            .any(|i| i.recording.as_str() == rec.sha256)
+    };
+    for pl in store.playlists()? {
+        if uses(&store.detail_line(pl.id)?) {
+            usage.lines += 1;
+        }
+        usage.lists += store
+            .detail_lists(pl.id)?
+            .iter()
+            .filter(|l| uses(&l.line))
+            .count();
+    }
+    Ok(usage)
 }
 
 /// Usuwa nagranie z biblioteki. `clear_history` – czyści też historię cofania wszystkich

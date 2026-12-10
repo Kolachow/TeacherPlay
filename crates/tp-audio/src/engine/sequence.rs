@@ -194,12 +194,14 @@ pub struct SeqEntry {
 impl SeqEntry {
     /// Koniec dźwięku (= początek przerwy).
     pub fn end(&self) -> u64 {
-        self.start + self.len
+        // `assemble` pilnuje, by `start + len + gap` mieściło się w `u64`; nasycenie
+        // to tylko zabezpieczenie (bez alokacji, wołane też w wątku audio).
+        self.start.saturating_add(self.len)
     }
 
     /// Koniec przerwy (= początek następnego segmentu).
     pub fn gap_end(&self) -> u64 {
-        self.end() + self.gap
+        self.end().saturating_add(self.gap)
     }
 
     /// Ramka źródła dla przesunięcia `off` (ramki osi sekwencji od początku segmentu).
@@ -210,7 +212,7 @@ impl SeqEntry {
         } else {
             mul_div_round(off, u64::from(self.source_rate), u64::from(rate))
         };
-        (self.source_start + src).min(self.source_end)
+        self.source_start.saturating_add(src).min(self.source_end)
     }
 
     /// Przesunięcie (ramki osi sekwencji) dla ramki źródła.
@@ -285,7 +287,10 @@ impl fmt::Debug for SequenceLayout {
 
 fn mul_div_round(v: u64, num: u64, den: u64) -> u64 {
     let den = u128::from(den.max(1));
-    ((u128::from(v) * u128::from(num) + den / 2) / den) as u64
+    let q = (u128::from(v) * u128::from(num) + den / 2) / den;
+    // Wynik ponad `u64::MAX` (zakres z importu przy nieznanej długości nagrania) – nasycenie
+    // zamiast obcięcia bitów.
+    u64::try_from(q).unwrap_or(u64::MAX)
 }
 
 fn open_source(source: &SegmentSource, id: SourceId) -> Result<SourceSlot, DecodeError> {
@@ -375,7 +380,12 @@ impl SequenceLayout {
             } else {
                 mul_div_round(end - start, u64::from(rate), u64::from(s.rate))
             };
-            let gap = ms_to_frames(seg.gap_ms, rate);
+            // Suma długości bez przepełnienia (D2 z przeglądu Fazy 9): segment, który nie
+            // mieści się na osi, jest przycinany do jej końca, więc `start + len + gap`
+            // zawsze mieści się w `u64` (`end`, `gap_end` bez nasycania w praktyce).
+            let room = u64::MAX - t;
+            let len = len.min(room);
+            let gap = ms_to_frames(seg.gap_ms, rate).min(room - len);
             entries.push(SeqEntry {
                 start: t,
                 len,
@@ -388,7 +398,7 @@ impl SequenceLayout {
                 fade_in: true,
                 fade_out: true,
             });
-            t += len + gap;
+            t += len + gap; // ≤ u64::MAX z przycięcia wyżej
         }
         for i in 1..entries.len() {
             let (a, b) = (entries[i - 1], entries[i]);
@@ -493,7 +503,10 @@ impl SequenceLayout {
         match pos {
             SeqPos::Time(t) => t.min(self.len),
             SeqPos::Source { segment, frame } => match self.entries.get(segment) {
-                Some(e) => e.start + e.offset_of(frame, self.sample_rate),
+                Some(e) => e
+                    .start
+                    .saturating_add(e.offset_of(frame, self.sample_rate))
+                    .min(self.len),
                 None => self.len,
             },
         }
@@ -590,7 +603,7 @@ impl SequenceLayout {
                 } else {
                     n.offset_of(loc.source_frame, new.sample_rate)
                 };
-                return n.start + off;
+                return n.start.saturating_add(off);
             }
             let g = loc.offset - e.len;
             let g = if same_rate {
@@ -598,7 +611,7 @@ impl SequenceLayout {
             } else {
                 mul_div_round(g, u64::from(new.sample_rate), u64::from(self.sample_rate))
             };
-            return n.end() + g.min(n.gap);
+            return n.end().saturating_add(g.min(n.gap));
         }
         (loc.segment + 1..self.entries.len())
             .find_map(|k| self.match_entry(k, new))
@@ -613,7 +626,7 @@ impl SequenceLayout {
         }
         let fade = self.fade_frames();
         // Co najmniej miejsce `a`: tam dźwięk przechodzi ze starej osi na nową.
-        let b = b.max(a + 1);
+        let b = b.max(a.saturating_add(1));
         let mut t = a;
         while t < b {
             let Some(nt) = t.checked_add_signed(d) else {
@@ -632,7 +645,7 @@ impl SequenceLayout {
                         && o0 == nt - f.start
                         && o1 <= f.len
                         && (o0 >= fade || e.fade_in == f.fade_in)
-                        && (o1 + fade <= e.len.min(f.len)
+                        && (o1.saturating_add(fade) <= e.len.min(f.len)
                             || e.fade_out == f.fade_out && e.len == f.len)
                 }
                 (PieceKind::Gap, PieceKind::Gap) | (PieceKind::End, PieceKind::End) => true,
@@ -718,5 +731,67 @@ mod tests {
         let removed = vec![segs[0].clone(), segs[2].clone()];
         let r = l.rebuild(&removed).unwrap();
         assert_eq!(l.map_time(&r, 80_000), r.entries()[1].start);
+    }
+
+    /// Strumień bez znanej długości (jak MP3 bez nagłówka długości).
+    struct Unknown(crate::decode::StreamInfo);
+
+    impl AudioStream for Unknown {
+        fn info(&self) -> &crate::decode::StreamInfo {
+            &self.0
+        }
+        fn read_chunk(&mut self, out: &mut Vec<f32>) -> Result<usize, DecodeError> {
+            out.clear();
+            Ok(0)
+        }
+        fn seek(&mut self, _frame: u64) -> Result<(), DecodeError> {
+            Ok(())
+        }
+        fn position(&self) -> u64 {
+            0
+        }
+    }
+
+    /// Zakresy do `u64::MAX` przy nieznanej długości nagrania i przeliczaniu częstotliwości:
+    /// suma długości nie przepełnia się (wcześniej panika w kompilacji testowej), oś kończy
+    /// się na `u64::MAX`, a mapowanie czasu działa.
+    #[test]
+    fn dlugie_zakresy_bez_przepelnienia_sumy() {
+        let info = crate::decode::StreamInfo {
+            format: crate::AudioFormat::Mp3,
+            backend: crate::Backend::Memory,
+            sample_rate: 22_050,
+            channels: 1,
+            total_frames: None,
+        };
+        let a = SharedStream::new(Unknown(info));
+        let b = stream(48_000, 1, 48_000);
+        let huge = u64::MAX - 10;
+        let segs = vec![
+            SeqSegment::stream(&a, 0, huge, 600_000),
+            SeqSegment::stream(&a, 1, huge, 600_000),
+            SeqSegment::stream(&b, 0, 48_000, 0),
+        ];
+        let l = SequenceLayout::build(&segs).unwrap();
+        assert_eq!(l.sample_rate(), 48_000);
+        assert_eq!(l.len(), u64::MAX);
+        for e in l.entries() {
+            assert!(e.start <= e.end() && e.end() <= e.gap_end());
+        }
+        assert_eq!(l.entries()[0].end(), u64::MAX);
+        assert_eq!(l.entries()[2].len, 0);
+        let s = l.schedule();
+        assert_eq!(s.len(), u64::MAX);
+        assert!(l.locate(u64::MAX).is_some());
+        assert_eq!(
+            l.time_of(SeqPos::Source {
+                segment: 1,
+                frame: huge
+            }),
+            u64::MAX
+        );
+        let m = l.rebuild(&segs[1..]).unwrap();
+        let _ = l.map_time(&m, u64::MAX - 1);
+        assert!(!l.same_content(&m, u64::MAX - 1, u64::MAX, 0));
     }
 }

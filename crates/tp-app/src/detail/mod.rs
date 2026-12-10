@@ -10,6 +10,7 @@
 //! - [`layout`]: rozmieszczenie części i miejsca upuszczenia (bez egui, testowane),
 //! - [`marker_strip`]: pasek znaczników nad widmem,
 //! - [`play`]: co gra PLAY, plan → odcinki silnika, opisy linii (bez egui, testowane),
+//! - [`recordings`]: widma nagrań linii z cache na dysku (odświeżane, testowane),
 //! - [`markers`]: komendy znaczników, opisy, kolory, etykiety, trafianie kliknięciem,
 //! - [`anchor`]: skala czas ↔ piksel fragmentu; kotwica fragmentu z 1.0 (zgodność zapisu).
 //!
@@ -22,6 +23,7 @@ pub mod line;
 pub mod marker_strip;
 pub mod markers;
 pub mod play;
+pub mod recordings;
 
 pub use anchor::{DetailAnchor, FragmentScale};
 pub use line::{DetailLineView, LineEvent, LinePart, LineState};

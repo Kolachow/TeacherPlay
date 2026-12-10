@@ -3,11 +3,15 @@
 //! - [`play_target`]: co gra PLAY (fokus linii → jej części, zaznaczenie na widmie →
 //!   tylko ono, inaczej całe nagranie),
 //! - [`seq_segments`]: plan z `Store::detail_sequence` → odcinki silnika,
+//! - [`load_skipping_unreadable`]: wczytanie linii z pominięciem nagrań, których nie da
+//!   się otworzyć (D3 z przeglądu Fazy 9),
 //! - [`ranges_start`]: skąd zaczyna się odtwarzanie zaznaczenia,
 //! - [`part_number`], [`summarize`], [`recording_indices`], [`default_list_name`]: opisy.
 
-use tp_audio::SeqSegment;
-use tp_core::{FrameRange, SequencePlan};
+use std::path::PathBuf;
+
+use tp_audio::{SeqSegment, SequenceError};
+use tp_core::{FrameRange, SequencePlan, SequenceSegment};
 
 use crate::waveform::{segments::segment_index_at, DisplaySegment};
 
@@ -58,7 +62,12 @@ pub fn play_target(
 /// Odcinki dla `Player::load_sequence` / `set_sequence`; identyfikator = id części linii
 /// (silnik po zmianie listy szuka grającego odcinka po nim).
 pub fn seq_segments(plan: &SequencePlan) -> Vec<SeqSegment> {
-    plan.segments
+    seq_segments_of(&plan.segments)
+}
+
+/// Jak [`seq_segments`], dla wybranych odcinków planu.
+pub fn seq_segments_of(segments: &[SequenceSegment]) -> Vec<SeqSegment> {
+    segments
         .iter()
         .map(|s| {
             SeqSegment::file(s.path.clone(), s.start_frame, s.end_frame, s.gap_after_ms)
@@ -145,12 +154,132 @@ pub fn default_list_name<'a>(prefix: &str, existing: impl IntoIterator<Item = &'
     format!("{} {n}", prefix.trim())
 }
 
+/// Wynik [`load_skipping_unreadable`].
+#[derive(Debug)]
+pub struct SkippingLoad<T> {
+    /// Wczytana sekwencja (`None` – żadnego nagrania nie dało się otworzyć).
+    pub loaded: Option<T>,
+    /// Odcinki, które grają (kolejność planu; indeks = segment silnika).
+    pub segments: Vec<SequenceSegment>,
+    /// Pliki, których nie dało się otworzyć (każdy raz, w kolejności prób).
+    pub unreadable: Vec<PathBuf>,
+    /// Błędy silnika do dziennika (po jednym na plik).
+    pub errors: Vec<SequenceError>,
+}
+
+impl<T> SkippingLoad<T> {
+    /// Ile odcinków planu pominięto, bo ich nagrania nie da się otworzyć.
+    pub fn skipped(&self, plan: &[SequenceSegment]) -> usize {
+        plan.len() - self.segments.len()
+    }
+}
+
+/// Wczytuje linię (`load` = `Player::load_sequence` albo `SequenceLayout::build`), a gdy
+/// nagranie któregoś odcinka nie daje się otworzyć (uszkodzony plik, brak kodeka WMA/M4A
+/// w Windows „N”, wideo), pomija **wszystkie** odcinki tego pliku i próbuje dalej – jedno
+/// złe nagranie nie blokuje całej linii. Każdy plik jest próbowany najwyżej raz.
+pub fn load_skipping_unreadable<T>(
+    plan: &[SequenceSegment],
+    mut load: impl FnMut(&[SeqSegment]) -> Result<T, SequenceError>,
+) -> SkippingLoad<T> {
+    let mut kept: Vec<SequenceSegment> = plan.to_vec();
+    let mut unreadable = Vec::new();
+    let mut errors = Vec::new();
+    while !kept.is_empty() {
+        match load(&seq_segments_of(&kept)) {
+            Ok(loaded) => {
+                return SkippingLoad {
+                    loaded: Some(loaded),
+                    segments: kept,
+                    unreadable,
+                    errors,
+                }
+            }
+            Err(e) => {
+                let Some(bad) = kept.get(e.segment).map(|s| s.path.clone()) else {
+                    // Błąd bez wskazania odcinka – nie da się ominąć.
+                    errors.push(e);
+                    break;
+                };
+                kept.retain(|s| s.path != bad);
+                unreadable.push(bad);
+                errors.push(e);
+            }
+        }
+    }
+    SkippingLoad {
+        loaded: None,
+        segments: Vec::new(),
+        unreadable,
+        errors,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::waveform::segments::display_segments;
     use std::path::PathBuf;
     use tp_core::{DetailItemId, Schedule, Segment, SegmentKind, SequenceSegment};
+
+    /// D3: odcinki nagrania, którego nie da się otworzyć, są pomijane (wszystkie naraz),
+    /// reszta linii gra; każdy plik próbowany raz.
+    #[test]
+    fn linia_gra_mimo_nagrania_ktorego_nie_da_sie_otworzyc() {
+        let seg = |item: i64, path: &str| SequenceSegment {
+            item: DetailItemId(item),
+            index: item as usize,
+            path: PathBuf::from(path),
+            start_frame: 0,
+            end_frame: 100,
+            sample_rate: None,
+            gap_after_ms: 0,
+        };
+        let plan = vec![
+            seg(1, "a.wav"),
+            seg(2, "zly.wma"),
+            seg(3, "b.wav"),
+            seg(4, "zly.wma"),
+            seg(5, "wideo.m4a"),
+        ];
+        let mut calls = 0;
+        let fake = |segs: &[SeqSegment]| {
+            calls += 1;
+            match segs.iter().position(|s| {
+                matches!(&s.source, tp_audio::SegmentSource::File(p)
+                    if p.to_string_lossy().contains("zly") || p.to_string_lossy().contains("wideo"))
+            }) {
+                Some(segment) => Err(SequenceError {
+                    segment,
+                    error: tp_audio::DecodeError::VideoNotSupported,
+                }),
+                None => Ok(segs.len()),
+            }
+        };
+        let r = load_skipping_unreadable(&plan, fake);
+        assert_eq!(r.loaded, Some(2));
+        assert_eq!(
+            r.segments.iter().map(|s| s.item.0).collect::<Vec<_>>(),
+            vec![1, 3]
+        );
+        assert_eq!(
+            r.unreadable,
+            vec![PathBuf::from("zly.wma"), PathBuf::from("wideo.m4a")]
+        );
+        assert_eq!(r.errors.len(), 2);
+        assert_eq!(r.skipped(&plan), 3);
+        assert_eq!(calls, 3);
+
+        // Nic się nie otwiera – nic nie gra, bez zapętlenia.
+        let r = load_skipping_unreadable(&plan[1..2], |_| -> Result<(), _> {
+            Err(SequenceError {
+                segment: 0,
+                error: tp_audio::DecodeError::VideoNotSupported,
+            })
+        });
+        assert!(r.loaded.is_none() && r.segments.is_empty());
+        assert_eq!(r.unreadable.len(), 1);
+    }
 
     #[test]
     fn play_przy_fokusie_linii_i_zaznaczeniu() {

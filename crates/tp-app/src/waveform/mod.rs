@@ -41,7 +41,7 @@ use tp_i18n::I18n;
 use crate::theme::{Metrics, WaveformColors};
 use labels::{
     format_duration, format_edit_value, hit_test_labels, layout_labels, parse_duration_input,
-    DurationText, LabelHit, LabelMetrics, LabelPart, LabelRequest, LabelSlot,
+    pill_rect, DurationText, LabelHit, LabelMetrics, LabelPart, LabelRequest, LabelSlot,
 };
 pub use segments::{DisplaySegment, SegmentState, WaveformData};
 pub use selection::{ClickKind, Selection};
@@ -63,6 +63,9 @@ const LABEL_GAP: f32 = 3.0;
 const LABEL_PADDING: f32 = 3.0;
 /// Odcinek węższy niż tyle pikseli nie ma etykiety (oszczędza formatowanie tekstu).
 const MIN_LABEL_SPACE: f32 = 20.0;
+/// Pauza ma etykietę także wtedy, gdy jest węższa od niej (etykieta wychodzi poza pauzę,
+/// makieta A); poniżej tej szerokości – w dużym oddaleniu – bez etykiety.
+const MIN_PAUSE_LABEL_SPACE: f32 = 4.0;
 /// Powiększenie pola trafienia „×”.
 const SKIP_SLOP: f32 = 3.0;
 /// Szerokość pola edycji długości pauzy.
@@ -362,7 +365,12 @@ impl<'a> Waveform<'a> {
         for i in vis.clone() {
             let seg = &data.segments()[i];
             let (x0, x1) = self.segment_x(state, seg, rect);
-            if x1 - x0 < MIN_LABEL_SPACE {
+            let min_space = if seg.is_pause() {
+                MIN_PAUSE_LABEL_SPACE
+            } else {
+                MIN_LABEL_SPACE
+            };
+            if x1 - x0 < min_space {
                 continue;
             }
             let color = match seg.state {
@@ -379,6 +387,7 @@ impl<'a> Waveform<'a> {
                 x1,
                 text_width: galley.size().x,
                 with_skip: seg.is_pause() && self.editable,
+                pause: seg.is_pause(),
             });
             galleys.push(galley);
         }
@@ -388,6 +397,8 @@ impl<'a> Waveform<'a> {
             skip_size: SKIP_SIZE,
             gap: LABEL_GAP,
             padding: LABEL_PADDING,
+            left: rect.left(),
+            right: rect.right(),
         };
         let slots = layout_labels(&requests, &metrics);
 
@@ -941,8 +952,8 @@ impl<'a> Waveform<'a> {
                 } else if hovered(LabelPart::Length) {
                     painter.rect_filled(slot.text.expand(2.0), 3.0, c.hover);
                 } else if seg.is_pause() {
-                    // Długość pauzy w obrysowanej „pigułce” (makieta A).
-                    let pill = slot.text.expand2(vec2(LABEL_GAP - 0.5, 1.0));
+                    // Długość pauzy w obrysowanej „pigułce” (makieta A), razem z „×”.
+                    let pill = pill_rect(slot, LABEL_GAP - 0.5);
                     painter.rect(
                         pill,
                         pill.height() / 2.0,

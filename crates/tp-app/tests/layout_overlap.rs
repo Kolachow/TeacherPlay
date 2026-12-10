@@ -15,8 +15,8 @@ use tp_app::detail::{DetailLineView, LinePart, LineState};
 use tp_app::layout_view::{self, HeaderAction, LessonHeader, MIN_WINDOW};
 use tp_app::layouts::{LayoutKind, PlanInput, Region, SideTab, LESSON_MIN_BUTTON};
 use tp_app::panels::{
-    show_dialog, DetailListRow, DetailListsPanel, Dialog, FileRow, FilesPanel, PlaylistsPanel,
-    PromptKind,
+    show_dialog, DetailListRow, DetailListsPanel, DetailUsage, Dialog, FileRow, FilesPanel,
+    PlaylistsPanel, PromptKind, RemovalWarnings,
 };
 use tp_app::settings::{ControlSettings, JumpBase, SettingsWindow};
 use tp_app::theme::Theme;
@@ -667,7 +667,10 @@ fn okna_dialogowe_bez_nakladania() {
                     item: None,
                 },
                 name: "lekcja 1.mp3".into(),
-                clears_history: true,
+                warnings: RemovalWarnings {
+                    clears_history: true,
+                    detail: DetailUsage { lines: 2, lists: 3 },
+                },
             },
             Dialog::ExportMode { id: PlaylistId(1) },
         ]

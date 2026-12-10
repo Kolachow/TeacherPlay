@@ -12,7 +12,7 @@ pub mod playlists;
 pub mod view;
 
 pub use detail_lists::{DetailListRow, DetailListsEvent, DetailListsPanel};
-pub use files::{FileRow, RemovalCheck};
+pub use files::{DetailUsage, FileRow, RemovalCheck, RemovalWarnings};
 pub use view::{
     show_dialog, Dialog, DialogResult, FilesEvent, FilesPanel, PlaylistsEvent, PlaylistsPanel,
     PromptKind, SendTarget,

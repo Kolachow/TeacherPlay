@@ -237,10 +237,7 @@ impl TeacherPlayApp {
                 gap_ms: r.gap_ms,
                 color: color(r.color_index),
                 missing: r.missing,
-                data: r
-                    .media
-                    .and_then(|m| self.detail.recordings.get(&m))
-                    .and_then(Option::as_ref),
+                data: r.media.and_then(|m| self.detail.recordings.get(m)),
             })
             .collect();
         ev.line = DetailLineView {

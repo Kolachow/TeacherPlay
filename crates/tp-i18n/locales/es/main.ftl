@@ -141,6 +141,22 @@ pnl-dlg-remove-title = Quitar de la biblioteca
 pnl-dlg-remove-text = ¿Quitar «{ $name }» de la biblioteca? Se borrarán la copia guardada de la grabación y su análisis.
 pnl-dlg-remove-history = El historial de deshacer usa esta grabación. Al quitarla se vaciará el historial de todas las listas.
 pnl-dlg-remove-confirm = Quitar
+pnl-dlg-remove-in-line = La grabación se usa en { $lines ->
+        [one] la línea de detalle
+       *[other] las líneas de detalle de { $lines } listas
+    }. Esas partes mostrarán «falta la grabación» y no se reproducirán.
+pnl-dlg-remove-in-lists = La grabación se usa en { $lists ->
+        [one] { $lists } lista de fragmentos guardada
+       *[other] { $lists } listas de fragmentos guardadas
+    }. Esas partes mostrarán «falta la grabación» y no se reproducirán.
+pnl-dlg-remove-in-line-lists = La grabación se usa en { $lines ->
+        [one] la línea de detalle
+       *[other] las líneas de detalle de { $lines } listas
+    } y en { $lists ->
+        [one] { $lists } lista de fragmentos guardada
+       *[other] { $lists } listas de fragmentos guardadas
+    }. Esas partes mostrarán «falta la grabación» y no se reproducirán.
+pnl-dlg-remove-anyway = Quitar de todos modos
 pnl-dlg-export-title = Exportar lista
 pnl-dlg-export-text = ¿Qué debe incluir el archivo?
 pnl-dlg-export-mods = Solo cambios
@@ -175,6 +191,8 @@ pnl-err-in-use-short = La grabación está en una lista.
 pnl-err-name = Escribe un nombre de lista (máx. 200 caracteres).
 pnl-err-too-new = Este archivo de lista viene de una versión más nueva de TeacherPlay.
 pnl-err-playlist = Error de lista: { $error }
+pnl-err-export-too-large = No se exportó la lista: el archivo sería demasiado grande para volver a importarlo. Borra algunos fragmentos guardados o elementos y vuelve a intentarlo.
+pnl-err-import-too-large = No se importó la lista: el archivo es demasiado grande o tiene demasiados elementos.
 pnl-err-missing-file = Falta el archivo «{ $name }» en la biblioteca.
 
 ## Auto split
@@ -329,6 +347,8 @@ detail-part-caption = { $name } · parte { $number } · { $length }
 detail-part-caption-short = { $name } · { $length }
 detail-part-missing = { $name } · falta la grabación: se omite
 detail-skipped = Partes sin grabación omitidas: { $count }
+detail-part-unreadable = { $name } · no se puede abrir: se omite
+detail-skipped-unreadable = Partes omitidas que no se pueden reproducir: { $count }. No se pudo abrir: { $names }.
 detail-nothing-to-play = La línea de detalle no tiene partes para reproducir.
 detail-no-parts-selected = Selecciona en la forma de onda al menos una parte con sonido.
 dl-title = Fragmentos guardados

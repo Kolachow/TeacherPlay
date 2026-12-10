@@ -141,6 +141,22 @@ pnl-dlg-remove-title = Aus Bibliothek entfernen
 pnl-dlg-remove-text = „{ $name }“ aus der Bibliothek entfernen? Die gespeicherte Kopie der Aufnahme und ihre Analyse werden gelöscht.
 pnl-dlg-remove-history = Der Rückgängig-Verlauf nutzt diese Aufnahme. Beim Entfernen wird der Verlauf aller Playlists geleert.
 pnl-dlg-remove-confirm = Entfernen
+pnl-dlg-remove-in-line = Die Aufnahme wird { $lines ->
+        [one] in der Detailzeile
+       *[other] in den Detailzeilen von { $lines } Playlists
+    } verwendet. Diese Teile zeigen „Aufnahme fehlt“ und werden nicht abgespielt.
+pnl-dlg-remove-in-lists = Die Aufnahme wird { $lists ->
+        [one] in einer gespeicherten Ausschnittliste
+       *[other] in { $lists } gespeicherten Ausschnittlisten
+    } verwendet. Diese Teile zeigen „Aufnahme fehlt“ und werden nicht abgespielt.
+pnl-dlg-remove-in-line-lists = Die Aufnahme wird { $lines ->
+        [one] in der Detailzeile
+       *[other] in den Detailzeilen von { $lines } Playlists
+    } und { $lists ->
+        [one] in einer gespeicherten Ausschnittliste
+       *[other] in { $lists } gespeicherten Ausschnittlisten
+    } verwendet. Diese Teile zeigen „Aufnahme fehlt“ und werden nicht abgespielt.
+pnl-dlg-remove-anyway = Trotzdem entfernen
 pnl-dlg-export-title = Playlist exportieren
 pnl-dlg-export-text = Was soll die Datei enthalten?
 pnl-dlg-export-mods = Nur Änderungen
@@ -175,6 +191,8 @@ pnl-err-in-use-short = Die Aufnahme wird in einer Playlist genutzt.
 pnl-err-name = Geben Sie einen Playlist-Namen ein (bis 200 Zeichen).
 pnl-err-too-new = Diese Playlist-Datei stammt aus einer neueren TeacherPlay-Version.
 pnl-err-playlist = Playlist-Fehler: { $error }
+pnl-err-export-too-large = Die Playlist wurde nicht exportiert: Die Datei wäre zu groß, um sie wieder zu importieren. Löschen Sie einige gespeicherte Ausschnitte oder Einträge und versuchen Sie es erneut.
+pnl-err-import-too-large = Die Playlist wurde nicht importiert: Die Datei ist zu groß oder enthält zu viele Elemente.
 pnl-err-missing-file = Datei „{ $name }“ fehlt in der Bibliothek.
 
 ## Auto split
@@ -329,6 +347,8 @@ detail-part-caption = { $name } · Teil { $number } · { $length }
 detail-part-caption-short = { $name } · { $length }
 detail-part-missing = { $name } · Aufnahme fehlt – wird übersprungen
 detail-skipped = Teile ohne Aufnahme übersprungen: { $count }
+detail-part-unreadable = { $name } · kann nicht geöffnet werden – wird übersprungen
+detail-skipped-unreadable = Nicht abspielbare Teile übersprungen: { $count }. Konnte nicht geöffnet werden: { $names }.
 detail-nothing-to-play = Die Detailzeile enthält keine Teile zum Abspielen.
 detail-no-parts-selected = Wählen Sie in der Wellenform mindestens einen Teil mit Ton aus.
 dl-title = Gespeicherte Ausschnitte
