@@ -109,6 +109,13 @@ Wagi (jak w `review-faza7.md`):
 - **Propozycja:** w imporcie wstawiać części linii jednym przebiegiem (pozycje 0..n bez ponownego
   czytania linii). Limit `playlist.json` zgrać z limitami 1000 × 200 albo sprawdzać rozmiar
   dokumentu przy eksporcie i ostrzegać.
+- **Poprawione (`rust-dev`, 10.12.2026):** import wstawia linię i listy wsadowo (przygotowane
+  zapytania w jednej transakcji, pozycje 0..n, bez czytania linii po każdej części); dodawanie
+  części komendą liczy części jednym `COUNT`. Eksport pisze zwarty JSON i sprawdza dokument
+  domyślnymi limitami importu (`check_export_limits` – pliku, którego import by nie przyjął,
+  nie zapisuje), limit `playlist.json` podniesiony do 64 MiB (linia + 200 list × 1000 części).
+  Testy: `tp-store --test detail_limits` `duzy_eksport_linii_i_list_wraca_importem_w_czasie_liniowym`
+  (40 list × 1000 + linia: import 0,75 s w debug), `exchange::tests::*`.
 
 ### D2. Długość sekwencji bez górnej granicy: zakres części do `i64::MAX` z importu, gdy długość nagrania jest nieznana
 
@@ -123,6 +130,16 @@ Wagi (jak w `review-faza7.md`):
   ciszę przez astronomiczny czas, a długość na ekranie jest absurdalna.
 - **Propozycja:** w `plan_line` (import) odrzucać zakresy dłuższe niż rozsądny limit (np. 24 h
   przy 384 kHz). W `assemble` używać `checked_add`/`saturating_add` i odrzucać segment z błędem.
+- **Poprawione (`rust-dev`, 10.12.2026):** `tp_core::MAX_SOURCE_FRAMES` = 24 h przy 384 kHz;
+  `FrameRange::new` odrzuca koniec ponad granicę, `FrameRange::fit` przycina do znanej długości
+  (albo do granicy), `plan_sequence` przycina zawsze, `len`/`clamp`/`len_frames` bez
+  przepełnienia także dla zakresów zbudowanych z pól, `SequencePlan::len_frames_at` (u128).
+  Import przycina części do znanej długości nagrania (za końcem – pominięcie z ostrzeżeniem),
+  `detail_add` sprawdza zakres ponownie i przycina koniec; stare wiersze bazy są przycinane przy
+  odczycie. Testy: `tp-core detail::tests::spreparowane_zakresy_sa_odrzucane_albo_przycinane_bez_paniki`,
+  `tp-store --test detail_limits` (`spreparowane_zakresy_z_importu_…`, `zakresy_z_api_…`).
+  Otwarte: `checked_add` w `tp-audio` `engine/sequence.rs` (poza zakresem; przy zakresach
+  z granicą suma się nie przepełnia).
 
 ### D3. Jedno nagranie, którego nie da się otworzyć, blokuje odtwarzanie całej linii
 

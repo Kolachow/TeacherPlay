@@ -58,7 +58,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use rusqlite::{params, Connection, Transaction, TransactionBehavior};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use tp_core::{FrameRange, PauseAction, PauseOverride, StartMarker, MAX_DETAIL_ITEMS, MAX_GAP_MS};
+use tp_core::{FrameRange, PauseAction, PauseOverride, MAX_DETAIL_ITEMS, MAX_GAP_MS};
 use zip::result::ZipError;
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipArchive, ZipWriter};
@@ -66,12 +66,12 @@ use zip::{CompressionMethod, ZipArchive, ZipWriter};
 use crate::command::{Edit, Run};
 use crate::db::{now_ms, Store};
 use crate::detail::{
-    normalize_detail_list_name, read_detail_rows, read_list_rows, read_list_rows_of, DetailRow,
-    MAX_DETAIL_LISTS,
+    known_total_frames, normalize_detail_list_name, read_detail_rows, read_list_rows,
+    read_list_rows_of, DetailListId, DetailRow, MAX_DETAIL_LISTS,
 };
 use crate::error::{Error, Result};
 use crate::library::{AudioKind, MediaId, MediaRecord};
-use crate::model::{NewMarker, PlaylistId};
+use crate::model::{frame_to_sql, NewMarker, PlaylistId};
 use crate::playlist::{insert_playlist, normalize_playlist_name};
 
 /// Wartość pola `format` w `playlist.json`.
@@ -213,6 +213,11 @@ pub struct ExportReport {
 }
 
 /// Limity chroniące przed złośliwym lub błędnym plikiem (patrz opis modułu).
+///
+/// Eksport sprawdza dokument z domyślnymi limitami ([`ImportLimits::default`]) i odmawia
+/// zapisu pliku, którego import by odrzucił ([`Error::PlaylistFileTooLarge`]) – kopia zrobiona
+/// eksportem zawsze daje się wczytać. `max_json_bytes` mieści linię i [`MAX_DETAIL_LISTS`]
+/// list po [`MAX_DETAIL_ITEMS`] części (zwykłe nazwy plików, zwarty JSON).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ImportLimits {
     pub max_archive_bytes: u64,
@@ -235,7 +240,8 @@ impl Default for ImportLimits {
         Self {
             max_archive_bytes: 4 * GIB,
             max_entries: 10_000,
-            max_json_bytes: 8 << 20,
+            // 201 linii × 1000 części × ok. 200 B (zwarty JSON) ≈ 40 MB, z zapasem.
+            max_json_bytes: 64 << 20,
             max_items: 5_000,
             max_modifications: 500_000,
             max_recording_bytes: GIB,
@@ -523,6 +529,12 @@ impl Store {
             detail_lists,
         };
 
+        // Zwarty JSON (mniejszy niż „ładny”; import czyta oba). Plik, którego import by
+        // odrzucił, nie powstaje.
+        let json = serde_json::to_vec(&doc)
+            .map_err(|e| Error::InvalidData(format!("zapis playlisty: {e}")))?;
+        check_export_limits(&doc, json.len(), &recordings, &ImportLimits::default())?;
+
         let file_name = dest
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
@@ -532,7 +544,7 @@ impl Store {
             _ => PathBuf::from("."),
         };
         let mut tmp = TempFile::new(&dir, &format!("{file_name}-export"));
-        write_archive(&tmp.path, &doc, &recordings)?;
+        write_archive(&tmp.path, &json, &recordings)?;
         std::fs::rename(&tmp.path, dest).map_err(|e| Error::io(dest, e))?;
         tmp.keep = true;
 
@@ -567,21 +579,70 @@ impl Store {
     }
 }
 
+/// Sprawdza, że import z `limits` przyjmie eksportowany dokument (te same granice, które
+/// sprawdza [`read_doc`] i [`validate`], oraz rozmiar archiwum).
+fn check_export_limits(
+    doc: &Doc,
+    json_bytes: usize,
+    recordings: &[(String, AudioKind, PathBuf, u64)],
+    limits: &ImportLimits,
+) -> Result<()> {
+    let too_large = |what| Err(Error::PlaylistFileTooLarge(what));
+    let json_bytes = json_bytes as u64;
+    if json_bytes > limits.max_json_bytes {
+        return too_large(JSON_ENTRY);
+    }
+    if doc.items.len() > limits.max_items {
+        return too_large("liczba pozycji");
+    }
+    let modifications = doc.items.iter().fold(0usize, |n, it| {
+        n.saturating_add(it.pauses.len() + it.markers.len())
+    });
+    if modifications > limits.max_modifications {
+        return too_large("liczba pauz i znaczników");
+    }
+    if doc.detail_lists.len() > limits.max_detail_lists {
+        return too_large("liczba zapisanych list");
+    }
+    let longest = doc
+        .detail_lists
+        .iter()
+        .map(|l| l.items.len())
+        .chain(doc.detail.iter().map(|d| d.items.len()))
+        .max()
+        .unwrap_or(0);
+    if longest > limits.max_detail_items {
+        return too_large("liczba części linii szczegółowej");
+    }
+    if recordings.len().saturating_add(1) > limits.max_entries {
+        return too_large("liczba wpisów archiwum");
+    }
+    // Rozmiar archiwum: dokument (górne oszacowanie – w archiwum jest skompresowany),
+    // nagrania i nagłówki wpisów.
+    let archive = recordings
+        .iter()
+        .fold(json_bytes.saturating_add(4096), |n, r| {
+            n.saturating_add(r.3).saturating_add(512)
+        });
+    if archive > limits.max_archive_bytes {
+        return too_large("rozmiar pliku");
+    }
+    Ok(())
+}
+
 fn write_archive(
     path: &Path,
-    doc: &Doc,
+    json: &[u8],
     recordings: &[(String, AudioKind, PathBuf, u64)],
 ) -> Result<()> {
     let file = File::create(path).map_err(|e| Error::io(path, e))?;
     let mut zip = ZipWriter::new(BufWriter::new(file));
-    let json = serde_json::to_vec_pretty(doc)
-        .map_err(|e| Error::InvalidData(format!("zapis playlisty: {e}")))?;
     zip.start_file(
         JSON_ENTRY,
         SimpleFileOptions::default().compression_method(CompressionMethod::Deflated),
     )
     .map_err(|e| zip_err(path, e))?;
-    zip.write_all(&json).map_err(|e| Error::io(path, e))?;
+    zip.write_all(json).map_err(|e| Error::io(path, e))?;
 
     for (sha, kind, src, size) in recordings {
         let options = SimpleFileOptions::default()
@@ -624,6 +685,8 @@ struct PlannedDetail {
     media: usize,
     range: FrameRange,
     gap_ms: u32,
+    /// Numer części w pliku (od 0) – do ostrzeżeń.
+    source: usize,
 }
 
 /// Zwalidowana linia: części i znacznik startu (numer części w `items`, ramka).
@@ -812,19 +875,23 @@ impl Store {
             }
             .run(&tx, playlist, &mut run)?;
         }
-        // Zapisane listy budowane w linii roboczej, zapisywane i czyszczone, potem właściwa
-        // linia – te same sprawdzenia co przy komendach użytkownika.
+        // Linia i zapisane listy: wstawianie wsadowe (przygotowane zapytania, pozycje 0..n,
+        // bez ponownego czytania linii) – czas liniowy w liczbie części (przegląd Fazy 9, D1).
+        // Zakresy przycinane do znanej długości nagrań (D2).
+        let line_media = read_line_media(&tx, &ids)?;
+        if lists.len() > MAX_DETAIL_LISTS {
+            return Err(Error::DetailLimit("liczba zapisanych list"));
+        }
+        let now = now_ms();
         let mut detail_items = 0;
         let lists_count = lists.len();
-        for (list_name, line) in &lists {
-            detail_items += insert_planned_line(&tx, playlist, line, &ids, &mut run)?;
-            Edit::SaveDetailList {
-                name: list_name.clone(),
-            }
-            .run(&tx, playlist, &mut run)?;
-            Edit::ClearDetailLine.run(&tx, playlist, &mut run)?;
+        for (position, (list_name, line)) in lists.into_iter().enumerate() {
+            let line = fit_line(line, &line_media, Some(position), &mut warnings);
+            let list = insert_list(&tx, playlist, &list_name, position, now)?;
+            detail_items += insert_line(&tx, playlist, Some(list), &line, &line_media, now)?;
         }
-        detail_items += insert_planned_line(&tx, playlist, &detail, &ids, &mut run)?;
+        let detail = fit_line(detail, &line_media, None, &mut warnings);
+        detail_items += insert_line(&tx, playlist, None, &detail, &line_media, now)?;
         // Import nie jest krokiem cofania – zmiany nie trafiają do `undo_log`.
         tx.commit()?;
 
@@ -842,30 +909,133 @@ impl Store {
     }
 }
 
-/// Wstawia zwalidowaną linię do linii roboczej playlisty; zwraca liczbę części.
-fn insert_planned_line(
+/// Kolumny nagrania przepisywane do części linii i jego znana długość.
+struct LineMedia {
+    sha256: String,
+    ext: String,
+    name: String,
+    /// Długość w ramkach źródła, gdy biblioteka ją zna.
+    total: Option<u64>,
+}
+
+/// Opisy nagrań `ids` (w tej samej kolejności) – każde jednym zapytaniem.
+fn read_line_media(conn: &Connection, ids: &[MediaId]) -> Result<Vec<LineMedia>> {
+    let mut st = conn.prepare_cached(
+        "SELECT sha256, ext, original_name, duration_ms, sample_rate FROM media WHERE id = ?1",
+    )?;
+    ids.iter()
+        .map(|id| {
+            let (sha256, ext, name, duration, rate) = st.query_row([id.0], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, Option<i64>>(3)?,
+                    r.get::<_, Option<i64>>(4)?,
+                ))
+            })?;
+            Ok(LineMedia {
+                sha256,
+                ext,
+                name,
+                total: known_total_frames(duration, rate),
+            })
+        })
+        .collect()
+}
+
+/// Przycina części do znanej długości nagrań. Część zaczynająca się za końcem nagrania jest
+/// pomijana ([`ImportWarning::InvalidDetailItem`]), znacznik startu poza swoją częścią po
+/// przycięciu też ([`ImportWarning::InvalidDetailStart`]).
+fn fit_line(
+    line: PlannedLine,
+    media: &[LineMedia],
+    list: Option<usize>,
+    warnings: &mut Vec<ImportWarning>,
+) -> PlannedLine {
+    let mut out = PlannedLine {
+        items: Vec::with_capacity(line.items.len()),
+        start: None,
+    };
+    for (i, d) in line.items.into_iter().enumerate() {
+        let marker = line.start.filter(|&(k, _)| k == i).map(|(_, at)| at);
+        match d.range.fit(media[d.media].total) {
+            Some(range) => {
+                match marker {
+                    Some(at) if range.contains(at) => out.start = Some((out.items.len(), at)),
+                    Some(_) => warnings.push(ImportWarning::InvalidDetailStart { list }),
+                    None => {}
+                }
+                out.items.push(PlannedDetail { range, ..d });
+            }
+            None => {
+                warnings.push(ImportWarning::InvalidDetailItem {
+                    list,
+                    item: d.source,
+                });
+                if marker.is_some() {
+                    warnings.push(ImportWarning::InvalidDetailStart { list });
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Nowa zapisana lista fragmentów nowej playlisty.
+fn insert_list(
     conn: &Connection,
     playlist: PlaylistId,
+    name: &str,
+    position: usize,
+    now: i64,
+) -> Result<DetailListId> {
+    conn.prepare_cached(
+        "INSERT INTO detail_list (playlist_id, name, position, created_at)
+         VALUES (?1, ?2, ?3, ?4)",
+    )?
+    .execute(params![playlist.0, name, position as i64, now])?;
+    Ok(DetailListId(conn.last_insert_rowid()))
+}
+
+/// Wstawia zwalidowaną linię jednym przebiegiem do pustej linii roboczej (`list = None`) albo
+/// zapisanej listy; zwraca liczbę części.
+fn insert_line(
+    conn: &Connection,
+    playlist: PlaylistId,
+    list: Option<DetailListId>,
     line: &PlannedLine,
-    ids: &[MediaId],
-    run: &mut Run,
+    media: &[LineMedia],
+    now: i64,
 ) -> Result<usize> {
-    let first = run.created_detail_items.len();
-    for d in &line.items {
-        Edit::AddDetailItem {
-            media: ids[d.media],
-            range: d.range,
-            gap_after_ms: d.gap_ms,
-            index: None,
-        }
-        .run(conn, playlist, run)?;
+    if line.items.len() > MAX_DETAIL_ITEMS {
+        return Err(Error::DetailLimit("liczba części linii"));
     }
-    if let Some((index, at)) = line.start {
-        let item = run.created_detail_items[first + index];
-        Edit::SetDetailStart {
-            start: Some(StartMarker { item, at }),
-        }
-        .run(conn, playlist, run)?;
+    let mut st = conn.prepare_cached(
+        "INSERT INTO detail_item (playlist_id, list_id, position, media_sha256, media_ext,
+             media_name, start_frame, end_frame, gap_after_ms, start_at, created_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+    )?;
+    for (position, d) in line.items.iter().enumerate() {
+        let m = &media[d.media];
+        let start_at = line
+            .start
+            .filter(|&(k, _)| k == position)
+            .map(|(_, at)| frame_to_sql(at))
+            .transpose()?;
+        st.execute(params![
+            playlist.0,
+            list.map(|l| l.0),
+            position as i64,
+            m.sha256,
+            m.ext,
+            m.name,
+            frame_to_sql(d.range.start)?,
+            frame_to_sql(d.range.end)?,
+            d.gap_ms,
+            start_at,
+            now
+        ])?;
     }
     Ok(line.items.len())
 }
@@ -1120,6 +1290,7 @@ fn plan_line(
                     media: media_index,
                     range,
                     gap_ms: d.gap_ms,
+                    source: i,
                 });
             }
             _ => {
@@ -1225,4 +1396,90 @@ fn insert_media(conn: &Connection, spec: &MediaSpec, size: u64) -> Result<MediaI
         ],
     )?;
     Ok(MediaId(conn.last_insert_rowid()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn part() -> DetailItemDoc {
+        DetailItemDoc {
+            sha256: "a".repeat(64),
+            ext: "mp3".into(),
+            original_name: "a.mp3".into(),
+            size_bytes: 1,
+            start: 0,
+            end: 10,
+            gap_ms: 0,
+        }
+    }
+
+    fn doc(lists: usize, parts: usize) -> Doc {
+        Doc {
+            format: FORMAT_NAME.into(),
+            version: FORMAT_VERSION,
+            app_version: None,
+            name: "p".into(),
+            items: Vec::new(),
+            detail: Some(LineDoc {
+                items: (0..parts).map(|_| part()).collect(),
+                start: None,
+            }),
+            detail_lists: (0..lists)
+                .map(|_| NamedLineDoc {
+                    name: "L".into(),
+                    items: (0..parts).map(|_| part()).collect(),
+                    start: None,
+                })
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn eksport_odmawia_pliku_ktorego_import_by_nie_przyjal() {
+        let limits = ImportLimits {
+            max_json_bytes: 1_000,
+            max_detail_items: 3,
+            max_detail_lists: 2,
+            max_entries: 3,
+            max_archive_bytes: 10_000,
+            ..ImportLimits::default()
+        };
+        let rec = |size| ("a".repeat(64), AudioKind::Mp3, PathBuf::from("a.mp3"), size);
+        let ok = doc(2, 3);
+        assert!(check_export_limits(&ok, 1_000, &[rec(10)], &limits).is_ok());
+        let too_large = |r: Result<()>| matches!(r, Err(Error::PlaylistFileTooLarge(_)));
+        assert!(too_large(check_export_limits(&ok, 1_001, &[], &limits)));
+        assert!(too_large(check_export_limits(&doc(3, 1), 10, &[], &limits)));
+        assert!(too_large(check_export_limits(&doc(1, 4), 10, &[], &limits)));
+        assert!(too_large(check_export_limits(
+            &ok,
+            10,
+            &[rec(1), rec(1), rec(1)],
+            &limits
+        )));
+        assert!(too_large(check_export_limits(
+            &ok,
+            10,
+            &[rec(9_000)],
+            &limits
+        )));
+    }
+
+    #[test]
+    fn domyslny_limit_dokumentu_miesci_wszystkie_linie_i_listy() {
+        // Linia + MAX_DETAIL_LISTS list po MAX_DETAIL_ITEMS części ze zwykłymi nazwami.
+        let mut d = doc(MAX_DETAIL_LISTS, MAX_DETAIL_ITEMS);
+        for l in d.detail_lists.iter_mut() {
+            for p in l.items.iter_mut() {
+                p.original_name = "Lekcja 12 – rozmowa przy stole (nagranie).mp3".into();
+                p.size_bytes = 123_456_789;
+                p.start = 12_345_678_901;
+                p.end = 12_345_678_999;
+                p.gap_ms = 600_000;
+            }
+        }
+        let json = serde_json::to_vec(&d).unwrap();
+        assert!(check_export_limits(&d, json.len(), &[], &ImportLimits::default()).is_ok());
+    }
 }

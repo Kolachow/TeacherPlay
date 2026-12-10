@@ -23,9 +23,9 @@ use tp_core::{
 
 use crate::db::now_ms;
 use crate::detail::{
-    insert_detail_row, insert_list_row, normalize_detail_list_name, read_detail_row,
-    read_detail_rows, read_line_rows, read_list_row, read_list_rows, read_list_rows_of,
-    DetailListId, DetailRow, ListRow, MAX_DETAIL_LISTS,
+    insert_detail_row, insert_list_row, known_total_frames, normalize_detail_list_name,
+    read_detail_row, read_detail_rows, read_line_rows, read_list_row, read_list_rows,
+    read_list_rows_of, DetailListId, DetailRow, ListRow, MAX_DETAIL_LISTS,
 };
 use crate::error::{Error, Result};
 use crate::library::MediaId;
@@ -1476,6 +1476,9 @@ fn insert_new_detail(
     Ok(id)
 }
 
+/// `sha256`, `ext`, `original_name`, `duration_ms`, `sample_rate` z tabeli `media`.
+type MediaColumns = (String, String, String, Option<i64>, Option<i64>);
+
 fn add_detail_item(
     conn: &Connection,
     playlist: PlaylistId,
@@ -1485,20 +1488,34 @@ fn add_detail_item(
     index: Option<usize>,
     run: &mut Run,
 ) -> Result<()> {
-    if range.start >= range.end || range.end > i64::MAX as u64 {
-        return Err(Error::InvalidDetailItem("zakres części"));
-    }
+    // Pola `FrameRange` są publiczne – zakres sprawdzany jeszcze raz (pusty, odwrócony, za
+    // `MAX_SOURCE_FRAMES`).
+    let range =
+        FrameRange::new(range.start, range.end).ok_or(Error::InvalidDetailItem("zakres części"))?;
     check_gap(gap_after_ms)?;
-    let (sha256, ext, name): (String, String, String) = conn
+    let (sha256, ext, name, duration_ms, sample_rate): MediaColumns = conn
         .query_row(
-            "SELECT sha256, ext, original_name FROM media WHERE id = ?1",
+            "SELECT sha256, ext, original_name, duration_ms, sample_rate FROM media WHERE id = ?1",
             [media.0],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
         )
         .optional()?
         .ok_or(Error::MediaNotFound)?;
-    let rows = read_detail_rows(conn, playlist)?;
-    if rows.len() >= MAX_DETAIL_ITEMS {
+    // Koniec nie dalej niż znana długość nagrania; zakres zaczynający się za końcem jest błędem.
+    let range = match known_total_frames(duration_ms, sample_rate) {
+        Some(total) => range
+            .clamp_to(total)
+            .ok_or(Error::InvalidDetailItem("zakres części za końcem nagrania"))?,
+        None => range,
+    };
+    // Liczba części i następna pozycja jednym zapytaniem (bez czytania całej linii).
+    let (count, next_position): (i64, i64) = conn
+        .prepare_cached(
+            "SELECT COUNT(*), COALESCE(MAX(position) + 1, 0) FROM detail_item
+             WHERE playlist_id = ?1 AND list_id IS NULL",
+        )?
+        .query_row([playlist.0], |r| Ok((r.get(0)?, r.get(1)?)))?;
+    if usize::try_from(count).unwrap_or(usize::MAX) >= MAX_DETAIL_ITEMS {
         return Err(Error::DetailLimit("liczba części linii"));
     }
     let id = insert_new_detail(
@@ -1507,7 +1524,7 @@ fn add_detail_item(
             id: DetailItemId(0),
             playlist,
             list: None,
-            position: rows.iter().map(|r| r.position + 1).max().unwrap_or(0),
+            position: next_position,
             sha256,
             ext,
             name,

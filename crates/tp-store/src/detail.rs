@@ -21,7 +21,7 @@ use serde::{Deserialize, Serialize};
 use tp_core::detail::duration_ms_to_frames;
 use tp_core::{
     plan_sequence, DetailItem, DetailItemId, DetailLine, FrameRange, PlayFrom, RecordingHash,
-    RecordingSource, SequencePlan, StartMarker,
+    RecordingSource, SequencePlan, StartMarker, MAX_SOURCE_FRAMES,
 };
 
 use crate::command::{Edit, Run};
@@ -77,8 +77,13 @@ impl DetailRow {
             id: self.id,
             recording: RecordingHash::parse(&self.sha256)
                 .ok_or_else(|| Error::InvalidData(format!("hash części {}", self.id.0)))?,
-            range: FrameRange::new(self.start, self.end)
-                .ok_or_else(|| Error::InvalidData(format!("zakres części {}", self.id.0)))?,
+            // Wiersze sprzed górnej granicy (np. import z `end` = `i64::MAX`) są przycinane do
+            // `MAX_SOURCE_FRAMES`, a nie odrzucane – linia pozostaje czytelna.
+            range: FrameRange::new(
+                self.start.min(MAX_SOURCE_FRAMES - 1),
+                self.end.min(MAX_SOURCE_FRAMES),
+            )
+            .ok_or_else(|| Error::InvalidData(format!("zakres części {}", self.id.0)))?,
             gap_after_ms: self.gap_ms,
         })
     }
@@ -410,6 +415,18 @@ struct LegacyFileRef {
 fn total_frames(rec: &crate::library::MediaRecord) -> Option<u64> {
     rec.info
         .map(|i| duration_ms_to_frames(i.duration_ms, i.sample_rate))
+}
+
+/// Długość nagrania w ramkach źródła z kolumn `media.duration_ms` i `media.sample_rate`;
+/// `None`, gdy nagranie nie było jeszcze analizowane (albo wartości są niewiarygodne: 0,
+/// ujemne). Do przycinania zakresów części przy dodawaniu i imporcie.
+pub(crate) fn known_total_frames(
+    duration_ms: Option<i64>,
+    sample_rate: Option<i64>,
+) -> Option<u64> {
+    let ms = u64::try_from(duration_ms?).ok().filter(|&ms| ms > 0)?;
+    let rate = u32::try_from(sample_rate?).ok().filter(|&r| r > 0)?;
+    Some(duration_ms_to_frames(ms, rate))
 }
 
 impl Store {

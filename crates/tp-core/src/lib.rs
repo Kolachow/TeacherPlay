@@ -13,7 +13,7 @@ pub mod silence;
 pub use detail::{
     plan_sequence, DetailItem, DetailItemId, DetailLine, FrameRange, PlayFrom, RecordingHash,
     RecordingSource, SequencePlan, SequenceSegment, SkipReason, SkippedItem, StartMarker,
-    DEFAULT_GAP_MS, MAX_DETAIL_ITEMS, MAX_GAP_MS,
+    DEFAULT_GAP_MS, MAX_DETAIL_ITEMS, MAX_GAP_MS, MAX_SOURCE_FRAMES,
 };
 pub use parts::{detect_parts, Part, PartParams};
 pub use schedule::{

@@ -28,6 +28,13 @@ pub const MAX_GAP_MS: u32 = 600_000;
 /// Najwięcej części w jednej linii szczegółowej (ochrona przed błędnym lub złośliwym
 /// plikiem `.tpplaylist`; w praktyce lekcja ma kilkanaście części).
 pub const MAX_DETAIL_ITEMS: usize = 1_000;
+/// Górna granica ramki zakresu części, gdy długość nagrania nie jest znana: 24 h przy
+/// 384 kHz (najwyższa częstotliwość obsługiwanych formatów) = 33 177 600 000 ramek.
+///
+/// Chroni przed spreparowanym `.tpplaylist` (np. `end` = `i64::MAX`): suma długości
+/// [`MAX_DETAIL_ITEMS`] takich części z przerwami ([`MAX_GAP_MS`]) mieści się w `u64` także
+/// po przeliczeniu na inną częstotliwość (patrz [`SequencePlan::len_frames_at`]).
+pub const MAX_SOURCE_FRAMES: u64 = 24 * 60 * 60 * 384_000;
 
 /// Hash SHA-256 treści nagrania (64 małe znaki szesnastkowe) – identyfikator nagrania
 /// w bibliotece, niezależny od identyfikatorów wierszy bazy.
@@ -60,14 +67,15 @@ pub struct FrameRange {
 }
 
 impl FrameRange {
-    /// `None`, gdy zakres jest pusty albo odwrócony, lub wykracza poza `i64::MAX` (kolumny
-    /// bazy).
+    /// `None`, gdy zakres jest pusty albo odwrócony, lub kończy się za [`MAX_SOURCE_FRAMES`]
+    /// (24 h przy 384 kHz; mieści się też w kolumnach bazy `i64`).
     pub fn new(start: u64, end: u64) -> Option<Self> {
-        (start < end && end <= i64::MAX as u64).then_some(Self { start, end })
+        (start < end && end <= MAX_SOURCE_FRAMES).then_some(Self { start, end })
     }
 
+    /// Długość w ramkach (0 dla zakresu zbudowanego ręcznie z `start >= end`).
     pub fn len(&self) -> u64 {
-        self.end - self.start
+        self.end.saturating_sub(self.start)
     }
 
     /// Zawsze `false` (zakres jest niepusty) – dla zgodności z konwencją `len`.
@@ -79,14 +87,23 @@ impl FrameRange {
         (self.start..self.end).contains(&frame)
     }
 
-    /// Najbliższa ramka wewnątrz zakresu (`[start, end - 1]`).
+    /// Najbliższa ramka wewnątrz zakresu (`[start, end - 1]`; dla zakresu zbudowanego ręcznie
+    /// z `start >= end` – `start`).
     pub fn clamp(&self, frame: u64) -> u64 {
-        frame.clamp(self.start, self.end - 1)
+        frame.clamp(self.start, self.end.saturating_sub(1).max(self.start))
     }
 
     /// Zakres przycięty do długości nagrania; `None`, gdy zaczyna się za końcem.
     pub fn clamp_to(&self, total_frames: u64) -> Option<Self> {
         Self::new(self.start, self.end.min(total_frames))
+    }
+
+    /// Zakres przycięty do długości nagrania (`Some`, gdy znana), a zawsze do
+    /// [`MAX_SOURCE_FRAMES`]; `None`, gdy po przycięciu jest pusty. Bezpieczne także dla
+    /// zakresu zbudowanego ręcznie z dowolnych pól.
+    pub fn fit(&self, total_frames: Option<u64>) -> Option<Self> {
+        let limit = total_frames.map_or(MAX_SOURCE_FRAMES, |t| t.min(MAX_SOURCE_FRAMES));
+        Self::new(self.start, self.end.min(limit))
     }
 }
 
@@ -189,8 +206,9 @@ pub struct SequenceSegment {
 }
 
 impl SequenceSegment {
+    /// Długość w ramkach źródła (0, gdy pola ustawiono ręcznie z `start_frame >= end_frame`).
     pub fn len_frames(&self) -> u64 {
-        self.end_frame - self.start_frame
+        self.end_frame.saturating_sub(self.start_frame)
     }
 
     /// Długość odcinka w sekundach przy częstotliwości źródła `sample_rate`.
@@ -235,6 +253,22 @@ impl SequencePlan {
     pub fn is_empty(&self) -> bool {
         self.segments.is_empty()
     }
+
+    /// Długość całej sekwencji (odcinki i przerwy) w ramkach osi o częstotliwości `rate`;
+    /// odcinek bez znanej częstotliwości liczony jest przy `rate`. Liczone w `u128` bez
+    /// przepełnienia – `None` tylko wtedy, gdy wynik nie mieści się w `u64` (przy zakresach
+    /// z [`FrameRange::new`], najwyżej [`MAX_DETAIL_ITEMS`] częściach i osi ≤ 384 kHz wynik
+    /// zawsze się mieści).
+    pub fn len_frames_at(&self, rate: u32) -> Option<u64> {
+        let axis = u128::from(rate.max(1));
+        let total = self.segments.iter().fold(0u128, |acc, s| {
+            let src = u128::from(s.sample_rate.unwrap_or(rate).max(1));
+            let len = (u128::from(s.len_frames()) * axis).div_ceil(src);
+            let gap = (u128::from(s.gap_after_ms) * axis).div_ceil(1000);
+            acc.saturating_add(len).saturating_add(gap)
+        });
+        u64::try_from(total).ok()
+    }
 }
 
 /// Zamienia linię szczegółową na odcinki dla silnika.
@@ -268,11 +302,9 @@ pub fn plan_sequence(
             plan.skipped.push(skip(SkipReason::RecordingMissing));
             continue;
         };
-        let range = match source.total_frames {
-            Some(total) => item.range.clamp_to(total),
-            None => Some(item.range),
-        };
-        let Some(range) = range else {
+        // Przycięcie do długości nagrania, a gdy nieznana – do `MAX_SOURCE_FRAMES` (zakres
+        // ze spreparowanego pliku albo zbudowany ręcznie nie da sekwencji „bez końca”).
+        let Some(range) = item.range.fit(source.total_frames) else {
             plan.skipped.push(skip(SkipReason::OutOfRange));
             continue;
         };
@@ -495,6 +527,121 @@ mod tests {
     fn pusta_linia() {
         let plan = plan_sequence(&DetailLine::default(), PlayFrom::StartMarker, |_| None);
         assert!(plan.is_empty() && plan.skipped.is_empty());
+    }
+
+    #[test]
+    fn spreparowane_zakresy_sa_odrzucane_albo_przycinane_bez_paniki() {
+        // Konstruktor: koniec ponad 24 h przy 384 kHz, i64::MAX, u64::MAX, odwrócony.
+        for (s, e) in [
+            (0, MAX_SOURCE_FRAMES + 1),
+            (0, i64::MAX as u64),
+            (i64::MAX as u64 - 1, i64::MAX as u64),
+            (0, u64::MAX),
+            (10, 5),
+            (u64::MAX, 0),
+        ] {
+            assert!(FrameRange::new(s, e).is_none(), "{s}..{e}");
+        }
+        assert!(FrameRange::new(0, MAX_SOURCE_FRAMES).is_some());
+
+        // Zakres zbudowany ręcznie z pól (pola są publiczne): bez paniki.
+        let wild = FrameRange {
+            start: i64::MAX as u64,
+            end: 5,
+        };
+        assert_eq!(wild.len(), 0);
+        assert_eq!(wild.clamp(0), i64::MAX as u64);
+        assert_eq!(wild.fit(None), None);
+        let huge = FrameRange {
+            start: 100,
+            end: u64::MAX,
+        };
+        assert_eq!(huge.fit(None), FrameRange::new(100, MAX_SOURCE_FRAMES));
+        assert_eq!(huge.fit(Some(1_000)), FrameRange::new(100, 1_000));
+        assert_eq!(
+            huge.fit(Some(u64::MAX)),
+            FrameRange::new(100, MAX_SOURCE_FRAMES)
+        );
+        assert_eq!(huge.fit(Some(50)), None);
+
+        // Nagranie o nieznanej długości: zakres do i64::MAX przycięty, długość sekwencji
+        // z MAX_DETAIL_ITEMS takich części i najdłuższymi przerwami mieści się w u64.
+        let line = DetailLine {
+            items: (0..MAX_DETAIL_ITEMS as i64)
+                .map(|id| DetailItem {
+                    id: DetailItemId(id),
+                    recording: hash('a'),
+                    range: FrameRange {
+                        start: 0,
+                        end: i64::MAX as u64,
+                    },
+                    gap_after_ms: MAX_GAP_MS,
+                })
+                .chain([DetailItem {
+                    id: DetailItemId(-1),
+                    recording: hash('a'),
+                    range: FrameRange { start: 9, end: 3 },
+                    gap_after_ms: 0,
+                }])
+                .collect(),
+            start: Some(StartMarker {
+                item: DetailItemId(0),
+                at: u64::MAX,
+            }),
+        };
+        let plan = plan_sequence(&line, PlayFrom::StartMarker, |_| {
+            Some(RecordingSource {
+                path: PathBuf::from("a"),
+                sample_rate: Some(8_000),
+                total_frames: None,
+            })
+        });
+        assert_eq!(plan.segments.len(), MAX_DETAIL_ITEMS);
+        assert!(plan
+            .segments
+            .iter()
+            .all(|s| s.end_frame == MAX_SOURCE_FRAMES));
+        assert_eq!(plan.segments[0].start_frame, MAX_SOURCE_FRAMES - 1);
+        assert_eq!(plan.skipped.len(), 1);
+        assert_eq!(plan.skipped[0].reason, SkipReason::OutOfRange);
+        let len = plan.len_frames_at(384_000).expect("mieści się w u64");
+        assert!(len > MAX_SOURCE_FRAMES);
+
+        // Ręcznie zbudowany odcinek z odwróconymi polami: długość 0, bez paniki.
+        let seg = SequenceSegment {
+            start_frame: 10,
+            end_frame: 0,
+            ..plan.segments[1].clone()
+        };
+        assert_eq!(seg.len_frames(), 0);
+        assert_eq!(seg.duration_secs(0), 0.0);
+        let odd = SequencePlan {
+            segments: vec![SequenceSegment {
+                start_frame: 0,
+                end_frame: u64::MAX,
+                sample_rate: Some(1),
+                ..seg
+            }],
+            skipped: Vec::new(),
+        };
+        assert_eq!(odd.len_frames_at(384_000), None);
+    }
+
+    #[test]
+    fn dlugosc_sekwencji_w_ramkach_osi() {
+        let line = DetailLine {
+            items: vec![item(1, 'a', 0, 44_100, 500), item(2, 'b', 0, 48_000, 0)],
+            start: None,
+        };
+        let plan = plan_sequence(&line, PlayFrom::Beginning, |h| {
+            Some(match h.as_str().as_bytes()[0] {
+                b'a' => source("a", 44_100, None),
+                _ => source("b", 48_000, None),
+            })
+        });
+        // 1 s + 0,5 s + 1 s przy 48 kHz.
+        assert_eq!(plan.len_frames_at(48_000), Some(120_000));
+        assert_eq!(SequencePlan::default().len_frames_at(48_000), Some(0));
     }
 
     #[test]
