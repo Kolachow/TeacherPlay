@@ -2914,7 +2914,7 @@ dependencies = [
 
 [[package]]
 name = "tp-app"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "eframe",
  "egui_extras",
@@ -2935,7 +2935,7 @@ dependencies = [
 
 [[package]]
 name = "tp-audio"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "cpal",
  "flacenc",
@@ -2949,11 +2949,11 @@ dependencies = [
 
 [[package]]
 name = "tp-core"
-version = "0.1.0"
+version = "1.0.0"
 
 [[package]]
 name = "tp-i18n"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "fluent-bundle",
  "fluent-syntax",
@@ -2962,7 +2962,7 @@ dependencies = [
 
 [[package]]
 name = "tp-launcher"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "semver",
  "serde",
@@ -2975,7 +2975,7 @@ dependencies = [
 
 [[package]]
 name = "tp-store"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "rusqlite",
  "serde",
@@ -2990,7 +2990,7 @@ dependencies = [
 
 [[package]]
 name = "tp-update"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "serde",
  "serde_json",
