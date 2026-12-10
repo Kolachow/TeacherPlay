@@ -16,7 +16,7 @@ use tp_core::{PauseAction, PauseOverride};
 use crate::error::{Error, Result};
 
 /// Migracje w kolejności; wersja schematu = liczba zastosowanych migracji.
-pub const MIGRATIONS: &[&str] = &[MIGRATION_1, MIGRATION_2];
+pub const MIGRATIONS: &[&str] = &[MIGRATION_1, MIGRATION_2, MIGRATION_3];
 
 /// Najnowsza wersja schematu znana tej wersji programu.
 pub const SCHEMA_VERSION: u32 = MIGRATIONS.len() as u32;
@@ -150,6 +150,66 @@ CREATE INDEX marker_by_item ON marker(item_id, at_frame);
 
 -- Historia: szybkie wyszukiwanie wierzchołka stosu cofania/ponawiania.
 CREATE INDEX undo_log_by_state ON undo_log(playlist_id, undone, seq);
+"#;
+
+/// Wersja 3 (program 1.1): linia szczegółowa jako sekwencja części z różnych nagrań
+/// i zapisane listy fragmentów.
+///
+/// - `detail_list` – zapisana (nazwana) lista fragmentów playlisty; kolejność w `position`.
+/// - `detail_item` – część linii: `list_id IS NULL` = robocza linia szczegółowa playlisty,
+///   inaczej część zapisanej listy (kopia, niezależna od roboczej linii). Nagranie wskazane
+///   hashem treści (bez klucza obcego do `media`), więc usunięcie nagrania z biblioteki nie
+///   usuwa części – UI pokazuje „brak nagrania”, a ponowny import pliku o tej treści ją
+///   przywraca. `media_ext` i `media_name` to kopia opisu nagrania z chwili dodania (eksport
+///   i nazwa przy braku nagrania). Zakres `[start_frame, end_frame)` w ramkach źródła (jak
+///   `at_frame`). `start_at` – znacznik startu PLAY (ramka w zakresie części), najwyżej
+///   jeden na linię (indeks częściowy; `list_id` ≥ 1, więc 0 oznacza roboczą linię).
+///   `AUTOINCREMENT` z tego samego powodu co w migracji 2.
+/// - Stan sesji 1.0 „fragment w linii szczegółowej” (`session_state.detail`, jeden fragment
+///   zakotwiczony w ms zaznaczonego pliku) jest przenoszony do klucza `legacy_detail` razem
+///   z kopią sekcji `files` i `playlist`. Granic fragmentu nie da się wyznaczyć bez detekcji
+///   ciszy, więc pozycję tworzy program po wczytaniu nagrania
+///   ([`crate::Store::adopt_legacy_detail`]). Teksty są tylko sklejane (bez funkcji JSON),
+///   więc uszkodzony zapis sesji nie zatrzyma migracji.
+const MIGRATION_3: &str = r#"
+CREATE TABLE detail_list (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    playlist_id INTEGER NOT NULL REFERENCES playlist(id) ON DELETE CASCADE,
+    name        TEXT    NOT NULL CHECK (length(name) > 0),
+    position    INTEGER NOT NULL DEFAULT 0,
+    created_at  INTEGER NOT NULL
+) STRICT;
+CREATE INDEX detail_list_by_playlist ON detail_list(playlist_id, position);
+
+CREATE TABLE detail_item (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    playlist_id  INTEGER NOT NULL REFERENCES playlist(id) ON DELETE CASCADE,
+    list_id      INTEGER REFERENCES detail_list(id) ON DELETE CASCADE,
+    position     INTEGER NOT NULL DEFAULT 0,
+    media_sha256 TEXT    NOT NULL CHECK (length(media_sha256) = 64),
+    media_ext    TEXT    NOT NULL CHECK (media_ext IN ('mp3','wav','ogg','flac','m4a','aac','wma')),
+    media_name   TEXT    NOT NULL DEFAULT '',
+    start_frame  INTEGER NOT NULL CHECK (start_frame >= 0),
+    end_frame    INTEGER NOT NULL CHECK (end_frame > start_frame),
+    gap_after_ms INTEGER NOT NULL CHECK (gap_after_ms BETWEEN 0 AND 600000),
+    start_at     INTEGER CHECK (start_at IS NULL OR (start_at >= start_frame AND start_at < end_frame)),
+    created_at   INTEGER NOT NULL
+) STRICT;
+CREATE INDEX detail_item_by_line ON detail_item(playlist_id, list_id, position);
+CREATE INDEX detail_item_by_list ON detail_item(list_id);
+CREATE INDEX detail_item_by_media ON detail_item(media_sha256);
+CREATE UNIQUE INDEX detail_item_start ON detail_item(playlist_id, COALESCE(list_id, 0))
+    WHERE start_at IS NOT NULL;
+
+INSERT OR REPLACE INTO session_state (key, value)
+    SELECT 'legacy_detail',
+           '{"detail":' || d.value
+           || ',"files":' || COALESCE((SELECT value FROM session_state WHERE key = 'files'), 'null')
+           || ',"playlist":' || COALESCE((SELECT value FROM session_state WHERE key = 'playlist'), 'null')
+           || '}'
+    FROM session_state d
+    WHERE d.key = 'detail' AND trim(d.value) <> 'null';
+DELETE FROM session_state WHERE key = 'detail';
 "#;
 
 /// Wartość kolumny `segment_override.action` dla pominięcia pauzy.

@@ -13,14 +13,17 @@
 //! - cofnięcie/ponowienie sprawdza, że dane są w stanie zapisanym w historii; gdy nie są,
 //!   zwraca [`Error::HistoryMismatch`] i niczego nie zmienia.
 //!
-//! Wszystkie zmiany zawartości playlisty (pauzy, znaczniki, pozycje, nazwy) muszą iść przez
+//! Wszystkie zmiany zawartości playlisty (pauzy, znaczniki, pozycje, nazwy, linia
+//! szczegółowa i zapisane listy fragmentów) muszą iść przez
 //! [`Store::execute`] – zapis z pominięciem komend rozspójnia historię tej playlisty.
 //! Usunięcie playlisty usuwa (kaskadowo) jej historię i samo nie jest cofane.
 
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
+use tp_core::DetailItemId;
 
 use crate::command::{decode_changes, encode_changes, Affected, Command, CommandKind, Run};
 use crate::db::{now_ms, Store};
+use crate::detail::DetailListId;
 use crate::error::{Error, Result};
 use crate::library::MediaId;
 use crate::model::{ItemId, MarkerId, PlaylistId};
@@ -40,6 +43,10 @@ pub struct Outcome {
     pub created_markers: Vec<MarkerId>,
     /// Pozycje utworzone przez komendę (w kolejności edycji); puste przy undo/redo.
     pub created_items: Vec<ItemId>,
+    /// Nowe części roboczej linii szczegółowej (w kolejności edycji); puste przy undo/redo.
+    pub created_detail_items: Vec<DetailItemId>,
+    /// Nowe zapisane listy fragmentów; puste przy undo/redo.
+    pub created_detail_lists: Vec<DetailListId>,
 }
 
 /// Stan przycisków ↶ ↷ dla playlisty.
@@ -113,6 +120,8 @@ impl Store {
             affected,
             created_markers: run.created_markers,
             created_items: run.created_items,
+            created_detail_items: run.created_detail_items,
+            created_detail_lists: run.created_detail_lists,
         })
     }
 
@@ -176,6 +185,8 @@ impl Store {
             affected,
             created_markers: Vec::new(),
             created_items: Vec::new(),
+            created_detail_items: Vec::new(),
+            created_detail_lists: Vec::new(),
         }))
     }
 

@@ -265,6 +265,8 @@ mod tests {
         assert_eq!(schema_version(store.conn()).unwrap(), SCHEMA_VERSION);
         let t = tables(store.conn());
         for name in [
+            "detail_item",
+            "detail_list",
             "marker",
             "media",
             "playlist",

@@ -502,13 +502,13 @@ fn odrzuca_zle_wersje_i_formaty() {
     let mut e = env();
     let p = e.file("v.tpplaylist");
 
-    let newer = r#"{"format":"tpplaylist","version":2,"name":"x","items":[{"dziwne":"pole"}]}"#;
+    let newer = r#"{"format":"tpplaylist","version":3,"name":"x","items":[{"dziwne":"pole"}]}"#;
     build_zip(&p, newer, &[]);
     assert!(matches!(
         e.store.import_playlist(&p),
         Err(Error::PlaylistFileTooNew {
-            found: 2,
-            supported: 1
+            found: 3,
+            supported: 2
         })
     ));
     for bad in [

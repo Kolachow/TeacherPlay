@@ -16,9 +16,17 @@
 
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
-use tp_core::{PauseAction, PauseOverride};
+use tp_core::{
+    DetailItemId, FrameRange, PauseAction, PauseOverride, StartMarker, DEFAULT_GAP_MS,
+    MAX_DETAIL_ITEMS, MAX_GAP_MS,
+};
 
 use crate::db::now_ms;
+use crate::detail::{
+    insert_detail_row, insert_list_row, normalize_detail_list_name, read_detail_row,
+    read_detail_rows, read_line_rows, read_list_row, read_list_rows, read_list_rows_of,
+    DetailListId, DetailRow, ListRow, MAX_DETAIL_LISTS,
+};
 use crate::error::{Error, Result};
 use crate::library::MediaId;
 use crate::model::{
@@ -53,10 +61,29 @@ pub enum CommandKind {
     PlaylistRename,
     /// Inna komenda złożona.
     Batch,
+    /// Linia szczegółowa: dodanie części (także kilku naraz).
+    DetailAdd,
+    DetailRemove,
+    /// Zmiana kolejności części (także kilku naraz).
+    DetailMove,
+    DetailClear,
+    /// Zmiana przerwy po części.
+    DetailGap,
+    /// Ustawienie lub usunięcie znacznika startu.
+    DetailStart,
+    /// Zapisanie bieżącej linii jako nowej listy fragmentów.
+    DetailListSave,
+    DetailListRename,
+    DetailListRemove,
+    /// Zastąpienie zawartości listy bieżącą linią.
+    DetailListReplace,
+    DetailListMove,
+    /// Wczytanie listy do linii szczegółowej (zastępuje jej zawartość).
+    DetailListLoad,
 }
 
 impl CommandKind {
-    pub const ALL: [CommandKind; 14] = [
+    pub const ALL: [CommandKind; 26] = [
         Self::PauseLength,
         Self::PauseSkip,
         Self::PauseRestore,
@@ -71,6 +98,18 @@ impl CommandKind {
         Self::SendToPlaylist,
         Self::PlaylistRename,
         Self::Batch,
+        Self::DetailAdd,
+        Self::DetailRemove,
+        Self::DetailMove,
+        Self::DetailClear,
+        Self::DetailGap,
+        Self::DetailStart,
+        Self::DetailListSave,
+        Self::DetailListRename,
+        Self::DetailListRemove,
+        Self::DetailListReplace,
+        Self::DetailListMove,
+        Self::DetailListLoad,
     ];
 
     /// Stała nazwa (kolumna `undo_log.label`, sufiks klucza Fluent). Nie zmieniać – jest w bazie.
@@ -90,6 +129,18 @@ impl CommandKind {
             Self::SendToPlaylist => "send-to-playlist",
             Self::PlaylistRename => "playlist-rename",
             Self::Batch => "batch",
+            Self::DetailAdd => "detail-add",
+            Self::DetailRemove => "detail-remove",
+            Self::DetailMove => "detail-move",
+            Self::DetailClear => "detail-clear",
+            Self::DetailGap => "detail-gap",
+            Self::DetailStart => "detail-start",
+            Self::DetailListSave => "detail-list-save",
+            Self::DetailListRename => "detail-list-rename",
+            Self::DetailListRemove => "detail-list-remove",
+            Self::DetailListReplace => "detail-list-replace",
+            Self::DetailListMove => "detail-list-move",
+            Self::DetailListLoad => "detail-list-load",
         }
     }
 
@@ -149,6 +200,84 @@ pub enum Edit {
     RenamePlaylist {
         name: String,
     },
+    /// Linia szczegółowa: nowa część z nagrania z biblioteki; `index = None` – na końcu.
+    AddDetailItem {
+        media: MediaId,
+        range: FrameRange,
+        gap_after_ms: u32,
+        index: Option<usize>,
+    },
+    /// Usuwa część (razem ze znacznikiem startu, jeśli na niej stał).
+    RemoveDetailItem {
+        id: DetailItemId,
+    },
+    /// Przenosi części (w ich obecnej kolejności) na miejsce `index`, liczone w linii po
+    /// wyjęciu przenoszonych części.
+    MoveDetailItems {
+        ids: Vec<DetailItemId>,
+        index: usize,
+    },
+    /// Usuwa wszystkie części (i znacznik startu).
+    ClearDetailLine,
+    SetDetailGap {
+        id: DetailItemId,
+        gap_after_ms: u32,
+    },
+    /// Znacznik startu PLAY; `None` = od początku linii. Ramka spoza części jest
+    /// przycinana do jej zakresu.
+    SetDetailStart {
+        start: Option<StartMarker>,
+    },
+    /// Zapisuje kopię bieżącej linii jako nową listę na końcu „Zapisanych fragmentów”.
+    SaveDetailList {
+        name: String,
+    },
+    RenameDetailList {
+        id: DetailListId,
+        name: String,
+    },
+    RemoveDetailList {
+        id: DetailListId,
+    },
+    /// Zastępuje zawartość listy kopią bieżącej linii (nazwa i miejsce bez zmian).
+    ReplaceDetailList {
+        id: DetailListId,
+    },
+    /// Przenosi listę na miejsce `index` (liczone po wyjęciu listy).
+    MoveDetailList {
+        id: DetailListId,
+        index: usize,
+    },
+    /// Zastępuje bieżącą linię kopią listy.
+    LoadDetailList {
+        id: DetailListId,
+    },
+}
+
+/// Nowa część linii szczegółowej (wejście [`Command::detail_add_parts`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NewDetailPart {
+    pub media: MediaId,
+    /// Zakres w ramkach źródła nagrania.
+    pub range: FrameRange,
+    /// Cisza po części, ms (0 – [`MAX_GAP_MS`]).
+    pub gap_after_ms: u32,
+}
+
+impl NewDetailPart {
+    /// Część z domyślną przerwą ([`DEFAULT_GAP_MS`]).
+    pub fn new(media: MediaId, range: FrameRange) -> Self {
+        Self {
+            media,
+            range,
+            gap_after_ms: DEFAULT_GAP_MS,
+        }
+    }
+
+    pub fn with_gap(mut self, gap_after_ms: u32) -> Self {
+        self.gap_after_ms = gap_after_ms;
+        self
+    }
 }
 
 /// Jeden krok historii: rodzaj + edycje wykonywane po kolei w jednej transakcji.
@@ -199,6 +328,121 @@ impl Command {
 
     pub fn remove_marker(id: MarkerId) -> Self {
         Self::new(CommandKind::MarkerRemove, Edit::RemoveMarker { id })
+    }
+
+    /// Dodaje część do linii szczegółowej z domyślną przerwą ([`DEFAULT_GAP_MS`]).
+    pub fn detail_add(media: MediaId, range: FrameRange, index: Option<usize>) -> Self {
+        Self::detail_add_many([(media, range)], index)
+    }
+
+    /// Dodaje kilka części naraz z domyślną przerwą – patrz [`Command::detail_add_parts`].
+    pub fn detail_add_many(
+        parts: impl IntoIterator<Item = (MediaId, FrameRange)>,
+        index: Option<usize>,
+    ) -> Self {
+        Self::detail_add_parts(
+            parts
+                .into_iter()
+                .map(|(media, range)| NewDetailPart::new(media, range)),
+            index,
+        )
+    }
+
+    /// Dodaje kilka części naraz (zaznaczenie Ctrl/Shift na widmie, przeciągnięcie albo
+    /// menu) – **jeden** krok cofania. Każda część ma własną przerwę (np. długość zaznaczonej
+    /// pauzy za nią albo 0). Części trafiają w podanej kolejności (UI podaje kolejność
+    /// z nagrania) na kolejne miejsca od `index` (`None` – na koniec).
+    pub fn detail_add_parts(
+        parts: impl IntoIterator<Item = NewDetailPart>,
+        index: Option<usize>,
+    ) -> Self {
+        Self::composite(
+            CommandKind::DetailAdd,
+            parts
+                .into_iter()
+                .enumerate()
+                .map(|(i, p)| Edit::AddDetailItem {
+                    media: p.media,
+                    range: p.range,
+                    gap_after_ms: p.gap_after_ms,
+                    index: index.map(|x| x + i),
+                }),
+        )
+    }
+
+    /// Usuwa części (jedną lub kilka) – jeden krok cofania.
+    pub fn detail_remove(ids: impl IntoIterator<Item = DetailItemId>) -> Self {
+        Self::composite(
+            CommandKind::DetailRemove,
+            ids.into_iter().map(|id| Edit::RemoveDetailItem { id }),
+        )
+    }
+
+    /// Przenosi części (jedną lub kilka) na miejsce `index`.
+    pub fn detail_move(ids: impl IntoIterator<Item = DetailItemId>, index: usize) -> Self {
+        Self::new(
+            CommandKind::DetailMove,
+            Edit::MoveDetailItems {
+                ids: ids.into_iter().collect(),
+                index,
+            },
+        )
+    }
+
+    pub fn detail_clear() -> Self {
+        Self::new(CommandKind::DetailClear, Edit::ClearDetailLine)
+    }
+
+    /// Ta sama przerwa po wskazanych częściach (jednej albo wszystkich) – jeden krok.
+    pub fn detail_set_gap(ids: impl IntoIterator<Item = DetailItemId>, gap_after_ms: u32) -> Self {
+        Self::composite(
+            CommandKind::DetailGap,
+            ids.into_iter()
+                .map(|id| Edit::SetDetailGap { id, gap_after_ms }),
+        )
+    }
+
+    pub fn detail_set_start(start: Option<StartMarker>) -> Self {
+        Self::new(CommandKind::DetailStart, Edit::SetDetailStart { start })
+    }
+
+    pub fn detail_list_save(name: impl Into<String>) -> Self {
+        Self::new(
+            CommandKind::DetailListSave,
+            Edit::SaveDetailList { name: name.into() },
+        )
+    }
+
+    pub fn detail_list_rename(id: DetailListId, name: impl Into<String>) -> Self {
+        Self::new(
+            CommandKind::DetailListRename,
+            Edit::RenameDetailList {
+                id,
+                name: name.into(),
+            },
+        )
+    }
+
+    pub fn detail_list_remove(id: DetailListId) -> Self {
+        Self::new(CommandKind::DetailListRemove, Edit::RemoveDetailList { id })
+    }
+
+    pub fn detail_list_replace(id: DetailListId) -> Self {
+        Self::new(
+            CommandKind::DetailListReplace,
+            Edit::ReplaceDetailList { id },
+        )
+    }
+
+    pub fn detail_list_move(id: DetailListId, index: usize) -> Self {
+        Self::new(
+            CommandKind::DetailListMove,
+            Edit::MoveDetailList { id, index },
+        )
+    }
+
+    pub fn detail_list_load(id: DetailListId) -> Self {
+        Self::new(CommandKind::DetailListLoad, Edit::LoadDetailList { id })
     }
 
     /// „Wyślij do playlisty”: wykonać w historii playlisty docelowej.
@@ -306,6 +550,47 @@ pub(crate) enum Change {
         before: String,
         after: String,
     },
+    /// Część linii szczegółowej albo zapisanej listy (pełny wiersz).
+    DetailInsert {
+        item: DetailRow,
+    },
+    DetailDelete {
+        item: DetailRow,
+    },
+    /// Pozycje części jednej linii (identyfikator, `position`) przed i po.
+    DetailReorder {
+        playlist: PlaylistId,
+        #[serde(default)]
+        list: Option<DetailListId>,
+        before: Vec<(i64, i64)>,
+        after: Vec<(i64, i64)>,
+    },
+    DetailGap {
+        item: i64,
+        before: u32,
+        after: u32,
+    },
+    DetailStart {
+        item: i64,
+        before: Option<u64>,
+        after: Option<u64>,
+    },
+    DetailListInsert {
+        list: ListRow,
+    },
+    DetailListDelete {
+        list: ListRow,
+    },
+    DetailListName {
+        list: DetailListId,
+        before: String,
+        after: String,
+    },
+    DetailListReorder {
+        playlist: PlaylistId,
+        before: Vec<(DetailListId, i64)>,
+        after: Vec<(DetailListId, i64)>,
+    },
 }
 
 #[derive(Serialize, Deserialize)]
@@ -343,6 +628,10 @@ pub struct Affected {
     pub item_list: bool,
     /// Zmieniła się nazwa playlisty.
     pub playlist_name: bool,
+    /// Zmieniła się robocza linia szczegółowa (części, kolejność, przerwy, znacznik startu).
+    pub detail_line: bool,
+    /// Zmieniły się zapisane listy fragmentów (skład, nazwy, kolejność, zawartość).
+    pub detail_lists: bool,
 }
 
 impl Change {
@@ -395,6 +684,57 @@ impl Change {
                 before: after,
                 after: before,
             },
+            Self::DetailInsert { item } => Self::DetailDelete { item },
+            Self::DetailDelete { item } => Self::DetailInsert { item },
+            Self::DetailReorder {
+                playlist,
+                list,
+                before,
+                after,
+            } => Self::DetailReorder {
+                playlist,
+                list,
+                before: after,
+                after: before,
+            },
+            Self::DetailGap {
+                item,
+                before,
+                after,
+            } => Self::DetailGap {
+                item,
+                before: after,
+                after: before,
+            },
+            Self::DetailStart {
+                item,
+                before,
+                after,
+            } => Self::DetailStart {
+                item,
+                before: after,
+                after: before,
+            },
+            Self::DetailListInsert { list } => Self::DetailListDelete { list },
+            Self::DetailListDelete { list } => Self::DetailListInsert { list },
+            Self::DetailListName {
+                list,
+                before,
+                after,
+            } => Self::DetailListName {
+                list,
+                before: after,
+                after: before,
+            },
+            Self::DetailListReorder {
+                playlist,
+                before,
+                after,
+            } => Self::DetailListReorder {
+                playlist,
+                before: after,
+                after: before,
+            },
         }
     }
 
@@ -415,6 +755,19 @@ impl Change {
             }
             Self::Reorder { .. } | Self::ItemTitle { .. } => out.item_list = true,
             Self::PlaylistName { .. } => out.playlist_name = true,
+            Self::DetailInsert { item } | Self::DetailDelete { item } => match item.list {
+                None => out.detail_line = true,
+                Some(_) => out.detail_lists = true,
+            },
+            Self::DetailReorder { list, .. } => match list {
+                None => out.detail_line = true,
+                Some(_) => out.detail_lists = true,
+            },
+            Self::DetailGap { .. } | Self::DetailStart { .. } => out.detail_line = true,
+            Self::DetailListInsert { .. }
+            | Self::DetailListDelete { .. }
+            | Self::DetailListName { .. }
+            | Self::DetailListReorder { .. } => out.detail_lists = true,
         }
     }
 
@@ -530,6 +883,118 @@ impl Change {
                     "UPDATE playlist SET name = ?2 WHERE id = ?1",
                     params![playlist.0, after],
                 )?;
+                Ok(())
+            }
+            Self::DetailInsert { item } => insert_detail_row(conn, item),
+            Self::DetailDelete { item } => {
+                let current = read_detail_row(conn, item.id)?;
+                expect(current.as_ref() == Some(item), || {
+                    format!("część linii {} różni się od zapisu", item.id.0)
+                })?;
+                conn.execute("DELETE FROM detail_item WHERE id = ?1", [item.id.0])?;
+                Ok(())
+            }
+            Self::DetailReorder {
+                playlist,
+                list,
+                before,
+                after,
+            } => {
+                for (id, pos) in before {
+                    let current = read_detail_row(conn, DetailItemId(*id))?
+                        .map(|r| (r.playlist, r.list, r.position));
+                    expect(current == Some((*playlist, *list, *pos)), || {
+                        format!("kolejność części {id}: jest {current:?}")
+                    })?;
+                }
+                for (id, pos) in after {
+                    conn.execute(
+                        "UPDATE detail_item SET position = ?2 WHERE id = ?1",
+                        params![id, pos],
+                    )?;
+                }
+                Ok(())
+            }
+            Self::DetailGap {
+                item,
+                before,
+                after,
+            } => {
+                let current = read_detail_row(conn, DetailItemId(*item))?.map(|r| r.gap_ms);
+                expect(current == Some(*before), || {
+                    format!("przerwa części {item}: jest {current:?}")
+                })?;
+                conn.execute(
+                    "UPDATE detail_item SET gap_after_ms = ?2 WHERE id = ?1",
+                    params![item, after],
+                )?;
+                Ok(())
+            }
+            Self::DetailStart {
+                item,
+                before,
+                after,
+            } => {
+                let current = read_detail_row(conn, DetailItemId(*item))?.map(|r| r.start_at);
+                expect(current == Some(*before), || {
+                    format!("znacznik startu części {item}: jest {current:?}")
+                })?;
+                conn.execute(
+                    "UPDATE detail_item SET start_at = ?2 WHERE id = ?1",
+                    params![item, after.map(frame_to_sql).transpose()?],
+                )?;
+                Ok(())
+            }
+            Self::DetailListInsert { list } => insert_list_row(conn, list),
+            Self::DetailListDelete { list } => {
+                let current = read_list_row(conn, list.id)?;
+                expect(current.as_ref() == Some(list), || {
+                    format!("lista fragmentów {} różni się od zapisu", list.id.0)
+                })?;
+                // Części usuwają osobne zmiany zapisane wcześniej w tej samej komendzie.
+                let has_items: bool = conn.query_row(
+                    "SELECT EXISTS (SELECT 1 FROM detail_item WHERE list_id = ?1)",
+                    [list.id.0],
+                    |r| r.get(0),
+                )?;
+                expect(!has_items, || {
+                    format!("lista fragmentów {} ma jeszcze części", list.id.0)
+                })?;
+                conn.execute("DELETE FROM detail_list WHERE id = ?1", [list.id.0])?;
+                Ok(())
+            }
+            Self::DetailListName {
+                list,
+                before,
+                after,
+            } => {
+                let current = read_list_row(conn, *list)?.map(|r| r.name);
+                expect(current.as_ref() == Some(before), || {
+                    format!("nazwa listy fragmentów {}: jest {current:?}", list.0)
+                })?;
+                conn.execute(
+                    "UPDATE detail_list SET name = ?2 WHERE id = ?1",
+                    params![list.0, after],
+                )?;
+                Ok(())
+            }
+            Self::DetailListReorder {
+                playlist,
+                before,
+                after,
+            } => {
+                for (id, pos) in before {
+                    let current = read_list_row(conn, *id)?.map(|r| (r.playlist, r.position));
+                    expect(current == Some((*playlist, *pos)), || {
+                        format!("kolejność listy fragmentów {}: jest {current:?}", id.0)
+                    })?;
+                }
+                for (id, pos) in after {
+                    conn.execute(
+                        "UPDATE detail_list SET position = ?2 WHERE id = ?1",
+                        params![id.0, pos],
+                    )?;
+                }
                 Ok(())
             }
         }
@@ -667,6 +1132,8 @@ pub(crate) struct Run {
     pub(crate) changes: Vec<Change>,
     pub(crate) created_markers: Vec<MarkerId>,
     pub(crate) created_items: Vec<ItemId>,
+    pub(crate) created_detail_items: Vec<DetailItemId>,
+    pub(crate) created_detail_lists: Vec<DetailListId>,
 }
 
 impl Run {
@@ -830,9 +1297,395 @@ impl Edit {
                     )?;
                 }
             }
+            Edit::AddDetailItem {
+                media,
+                range,
+                gap_after_ms,
+                index,
+            } => add_detail_item(conn, playlist, *media, *range, *gap_after_ms, *index, run)?,
+            Edit::RemoveDetailItem { id } => {
+                let item = working_detail(conn, playlist, *id)?;
+                run.push(conn, Change::DetailDelete { item })?;
+            }
+            Edit::MoveDetailItems { ids, index } => {
+                for id in ids {
+                    working_detail(conn, playlist, *id)?;
+                }
+                let rows = read_detail_rows(conn, playlist)?;
+                if let Some(change) = reorder_detail(&rows, playlist, None, ids, *index) {
+                    run.push(conn, change)?;
+                }
+            }
+            Edit::ClearDetailLine => {
+                for item in read_detail_rows(conn, playlist)? {
+                    run.push(conn, Change::DetailDelete { item })?;
+                }
+            }
+            Edit::SetDetailGap { id, gap_after_ms } => {
+                check_gap(*gap_after_ms)?;
+                let row = working_detail(conn, playlist, *id)?;
+                if row.gap_ms != *gap_after_ms {
+                    run.push(
+                        conn,
+                        Change::DetailGap {
+                            item: id.0,
+                            before: row.gap_ms,
+                            after: *gap_after_ms,
+                        },
+                    )?;
+                }
+            }
+            Edit::SetDetailStart { start } => set_detail_start(conn, playlist, *start, run)?,
+            Edit::SaveDetailList { name } => {
+                let name = normalize_detail_list_name(name)?;
+                let lists = read_list_rows_of(conn, playlist)?;
+                if lists.len() >= MAX_DETAIL_LISTS {
+                    return Err(Error::DetailLimit("liczba zapisanych list"));
+                }
+                let position = lists.iter().map(|l| l.position + 1).max().unwrap_or(0);
+                conn.execute(
+                    "INSERT INTO detail_list (playlist_id, name, position, created_at)
+                     VALUES (?1, ?2, ?3, ?4)",
+                    params![playlist.0, name, position, now_ms()],
+                )?;
+                let id = DetailListId(conn.last_insert_rowid());
+                let list = read_list_row(conn, id)?.ok_or(Error::NotFound {
+                    what: "lista fragmentów",
+                    id: id.0,
+                })?;
+                run.changes.push(Change::DetailListInsert { list });
+                run.created_detail_lists.push(id);
+                let rows = read_detail_rows(conn, playlist)?;
+                copy_detail_rows(conn, playlist, Some(id), &rows, run)?;
+            }
+            Edit::RenameDetailList { id, name } => {
+                let list = existing_list(conn, playlist, *id)?;
+                let name = normalize_detail_list_name(name)?;
+                if list.name != name {
+                    run.push(
+                        conn,
+                        Change::DetailListName {
+                            list: *id,
+                            before: list.name,
+                            after: name,
+                        },
+                    )?;
+                }
+            }
+            Edit::RemoveDetailList { id } => {
+                let list = existing_list(conn, playlist, *id)?;
+                for item in read_list_rows(conn, *id)? {
+                    run.push(conn, Change::DetailDelete { item })?;
+                }
+                run.push(conn, Change::DetailListDelete { list })?;
+            }
+            Edit::ReplaceDetailList { id } => {
+                existing_list(conn, playlist, *id)?;
+                let source = read_detail_rows(conn, playlist)?;
+                replace_line(conn, playlist, Some(*id), &source, run)?;
+            }
+            Edit::MoveDetailList { id, index } => {
+                existing_list(conn, playlist, *id)?;
+                let order: Vec<(DetailListId, i64)> = read_list_rows_of(conn, playlist)?
+                    .iter()
+                    .map(|l| (l.id, l.position))
+                    .collect();
+                if let Some((before, after)) = reorder_positions(&order, &[*id], *index) {
+                    run.push(
+                        conn,
+                        Change::DetailListReorder {
+                            playlist,
+                            before,
+                            after,
+                        },
+                    )?;
+                }
+            }
+            Edit::LoadDetailList { id } => {
+                existing_list(conn, playlist, *id)?;
+                let source = read_list_rows(conn, *id)?;
+                replace_line(conn, playlist, None, &source, run)?;
+            }
         }
         Ok(())
     }
+}
+
+fn check_gap(gap_after_ms: u32) -> Result<()> {
+    if gap_after_ms > MAX_GAP_MS {
+        return Err(Error::InvalidDetailItem("przerwa po części"));
+    }
+    Ok(())
+}
+
+/// Część roboczej linii playlisty (nie zapisanej listy).
+fn working_detail(conn: &Connection, playlist: PlaylistId, id: DetailItemId) -> Result<DetailRow> {
+    let row = read_detail_row(conn, id)?
+        .filter(|r| r.list.is_none())
+        .ok_or(Error::NotFound {
+            what: "część linii szczegółowej",
+            id: id.0,
+        })?;
+    if row.playlist != playlist {
+        return Err(Error::WrongPlaylist);
+    }
+    Ok(row)
+}
+
+fn existing_list(conn: &Connection, playlist: PlaylistId, id: DetailListId) -> Result<ListRow> {
+    let list = read_list_row(conn, id)?.ok_or(Error::NotFound {
+        what: "lista fragmentów",
+        id: id.0,
+    })?;
+    if list.playlist != playlist {
+        return Err(Error::WrongPlaylist);
+    }
+    Ok(list)
+}
+
+/// Wstawia nowy wiersz części (identyfikator nadaje baza) i dopisuje zmianę do komendy.
+fn insert_new_detail(
+    conn: &Connection,
+    template: &DetailRow,
+    run: &mut Run,
+) -> Result<DetailItemId> {
+    conn.execute(
+        "INSERT INTO detail_item (playlist_id, list_id, position, media_sha256, media_ext,
+             media_name, start_frame, end_frame, gap_after_ms, start_at, created_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+        params![
+            template.playlist.0,
+            template.list.map(|l| l.0),
+            template.position,
+            template.sha256,
+            template.ext,
+            template.name,
+            frame_to_sql(template.start)?,
+            frame_to_sql(template.end)?,
+            template.gap_ms,
+            template.start_at.map(frame_to_sql).transpose()?,
+            template.created_at
+        ],
+    )?;
+    let id = DetailItemId(conn.last_insert_rowid());
+    let item = read_detail_row(conn, id)?.ok_or(Error::NotFound {
+        what: "część linii szczegółowej",
+        id: id.0,
+    })?;
+    run.changes.push(Change::DetailInsert { item });
+    Ok(id)
+}
+
+fn add_detail_item(
+    conn: &Connection,
+    playlist: PlaylistId,
+    media: MediaId,
+    range: FrameRange,
+    gap_after_ms: u32,
+    index: Option<usize>,
+    run: &mut Run,
+) -> Result<()> {
+    if range.start >= range.end || range.end > i64::MAX as u64 {
+        return Err(Error::InvalidDetailItem("zakres części"));
+    }
+    check_gap(gap_after_ms)?;
+    let (sha256, ext, name): (String, String, String) = conn
+        .query_row(
+            "SELECT sha256, ext, original_name FROM media WHERE id = ?1",
+            [media.0],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .optional()?
+        .ok_or(Error::MediaNotFound)?;
+    let rows = read_detail_rows(conn, playlist)?;
+    if rows.len() >= MAX_DETAIL_ITEMS {
+        return Err(Error::DetailLimit("liczba części linii"));
+    }
+    let id = insert_new_detail(
+        conn,
+        &DetailRow {
+            id: DetailItemId(0),
+            playlist,
+            list: None,
+            position: rows.iter().map(|r| r.position + 1).max().unwrap_or(0),
+            sha256,
+            ext,
+            name,
+            start: range.start,
+            end: range.end,
+            gap_ms: gap_after_ms,
+            start_at: None,
+            created_at: now_ms(),
+        },
+        run,
+    )?;
+    run.created_detail_items.push(id);
+    if let Some(index) = index {
+        let rows = read_detail_rows(conn, playlist)?;
+        if let Some(change) = reorder_detail(&rows, playlist, None, &[id], index) {
+            run.push(conn, change)?;
+        }
+    }
+    Ok(())
+}
+
+/// Kopiuje części (z przerwami i znacznikiem startu) do pustej linii `list`.
+fn copy_detail_rows(
+    conn: &Connection,
+    playlist: PlaylistId,
+    list: Option<DetailListId>,
+    rows: &[DetailRow],
+    run: &mut Run,
+) -> Result<()> {
+    let now = now_ms();
+    for (pos, row) in rows.iter().enumerate() {
+        let id = insert_new_detail(
+            conn,
+            &DetailRow {
+                playlist,
+                list,
+                position: pos as i64,
+                created_at: now,
+                ..row.clone()
+            },
+            run,
+        )?;
+        if list.is_none() {
+            run.created_detail_items.push(id);
+        }
+    }
+    Ok(())
+}
+
+/// Zastępuje zawartość linii (roboczej albo listy) kopią `source`; bez zmian, gdy treść
+/// jest już taka sama.
+fn replace_line(
+    conn: &Connection,
+    playlist: PlaylistId,
+    target: Option<DetailListId>,
+    source: &[DetailRow],
+    run: &mut Run,
+) -> Result<()> {
+    let current = read_line_rows(conn, playlist, target)?;
+    let key = |r: &DetailRow| (r.sha256.clone(), r.start, r.end, r.gap_ms, r.start_at);
+    if current.iter().map(key).eq(source.iter().map(key)) {
+        return Ok(());
+    }
+    for item in current {
+        run.push(conn, Change::DetailDelete { item })?;
+    }
+    copy_detail_rows(conn, playlist, target, source, run)
+}
+
+/// Znacznik startu: najpierw zdjęcie starego (indeks: jeden na linię), potem nowy.
+fn set_detail_start(
+    conn: &Connection,
+    playlist: PlaylistId,
+    start: Option<StartMarker>,
+    run: &mut Run,
+) -> Result<()> {
+    let rows = read_detail_rows(conn, playlist)?;
+    let current = rows.iter().find(|r| r.start_at.is_some());
+    let target = match start {
+        Some(m) => {
+            let row = working_detail(conn, playlist, m.item)?;
+            let range = FrameRange::new(row.start, row.end)
+                .ok_or(Error::InvalidDetailItem("zakres części"))?;
+            Some((row.id, range.clamp(m.at)))
+        }
+        None => None,
+    };
+    if let (Some(cur), Some((id, at))) = (current, target) {
+        if cur.id == id {
+            if cur.start_at != Some(at) {
+                run.push(
+                    conn,
+                    Change::DetailStart {
+                        item: id.0,
+                        before: cur.start_at,
+                        after: Some(at),
+                    },
+                )?;
+            }
+            return Ok(());
+        }
+    }
+    if let Some(cur) = current {
+        run.push(
+            conn,
+            Change::DetailStart {
+                item: cur.id.0,
+                before: cur.start_at,
+                after: None,
+            },
+        )?;
+    }
+    if let Some((id, at)) = target {
+        run.push(
+            conn,
+            Change::DetailStart {
+                item: id.0,
+                before: None,
+                after: Some(at),
+            },
+        )?;
+    }
+    Ok(())
+}
+
+/// Zmiana kolejności przed i po.
+type Positions<T> = Vec<(T, i64)>;
+
+/// Nowa kolejność: `moved` (w obecnej kolejności) na miejscu `index` w liście bez nich;
+/// numeracja od nowa 0..n. `None`, gdy nic się nie zmienia.
+fn reorder_positions<T: Copy + PartialEq>(
+    order: &[(T, i64)],
+    moved: &[T],
+    index: usize,
+) -> Option<(Positions<T>, Positions<T>)> {
+    let picked: Vec<T> = order
+        .iter()
+        .map(|(id, _)| *id)
+        .filter(|id| moved.contains(id))
+        .collect();
+    if picked.is_empty() {
+        return None;
+    }
+    let mut rest: Vec<T> = order
+        .iter()
+        .map(|(id, _)| *id)
+        .filter(|id| !moved.contains(id))
+        .collect();
+    let at = index.min(rest.len());
+    rest.splice(at..at, picked);
+    let mut before = Vec::new();
+    let mut after = Vec::new();
+    for (new_pos, id) in rest.iter().enumerate() {
+        let old_pos = order.iter().find(|(r, _)| r == id).map_or(0, |(_, p)| *p);
+        let new_pos = new_pos as i64;
+        if old_pos != new_pos {
+            before.push((*id, old_pos));
+            after.push((*id, new_pos));
+        }
+    }
+    (!before.is_empty()).then_some((before, after))
+}
+
+fn reorder_detail(
+    rows: &[DetailRow],
+    playlist: PlaylistId,
+    list: Option<DetailListId>,
+    moved: &[DetailItemId],
+    index: usize,
+) -> Option<Change> {
+    let order: Vec<(i64, i64)> = rows.iter().map(|r| (r.id.0, r.position)).collect();
+    let moved: Vec<i64> = moved.iter().map(|m| m.0).collect();
+    reorder_positions(&order, &moved, index).map(|(before, after)| Change::DetailReorder {
+        playlist,
+        list,
+        before,
+        after,
+    })
 }
 
 fn new_marker(conn: &Connection, item: ItemId, m: &NewMarker) -> Result<MarkerId> {
@@ -1013,6 +1866,87 @@ mod tests {
         for c in &changes {
             assert_eq!(&c.inverse().inverse(), c);
         }
+    }
+
+    #[test]
+    fn zapis_zmian_linii_szczegolowej_w_obie_strony() {
+        let row = DetailRow {
+            id: DetailItemId(4),
+            playlist: PlaylistId(1),
+            list: Some(DetailListId(2)),
+            position: 3,
+            sha256: "a".repeat(64),
+            ext: "mp3".into(),
+            name: "Lekcja „1”.mp3".into(),
+            start: 10,
+            end: u64::MAX / 4,
+            gap_ms: 600,
+            start_at: Some(11),
+            created_at: 5,
+        };
+        let list = ListRow {
+            id: DetailListId(2),
+            playlist: PlaylistId(1),
+            name: "Fragmenty 1".into(),
+            position: 0,
+            created_at: 5,
+        };
+        let changes = vec![
+            Change::DetailListInsert { list: list.clone() },
+            Change::DetailInsert { item: row.clone() },
+            Change::DetailDelete {
+                item: DetailRow { list: None, ..row },
+            },
+            Change::DetailReorder {
+                playlist: PlaylistId(1),
+                list: None,
+                before: vec![(4, 0)],
+                after: vec![(4, 1)],
+            },
+            Change::DetailGap {
+                item: 4,
+                before: 600,
+                after: 0,
+            },
+            Change::DetailStart {
+                item: 4,
+                before: None,
+                after: Some(12),
+            },
+            Change::DetailListName {
+                list: list.id,
+                before: "a".into(),
+                after: "b".into(),
+            },
+            Change::DetailListReorder {
+                playlist: PlaylistId(1),
+                before: vec![(list.id, 0)],
+                after: vec![(list.id, 1)],
+            },
+            Change::DetailListDelete { list },
+        ];
+        let text = encode_changes(&changes).unwrap();
+        assert_eq!(decode_changes(&text).unwrap(), changes);
+        for c in &changes {
+            assert_eq!(&c.inverse().inverse(), c);
+            assert_eq!(c.media(), None);
+        }
+        // Wiersz zapisany bez `list` (pole opcjonalne) to część roboczej linii.
+        let text = text.replace(r#""list":null,"#, "");
+        assert_eq!(decode_changes(&text).unwrap(), changes);
+    }
+
+    #[test]
+    fn kolejnosc_przy_przenoszeniu_kilku() {
+        let order = [(1, 0), (2, 1), (3, 2), (4, 3)];
+        let (before, after) = reorder_positions(&order, &[4, 2], 0).unwrap();
+        // Przenoszone w obecnej kolejności: 2, 4, potem reszta.
+        assert_eq!(after, vec![(2, 0), (4, 1), (1, 2), (3, 3)]);
+        assert_eq!(before, vec![(2, 1), (4, 3), (1, 0), (3, 2)]);
+        assert!(reorder_positions(&order, &[1], 0).is_none());
+        assert!(reorder_positions(&order, &[9], 0).is_none());
+        let (_, after) = reorder_positions(&order, &[1], 99).unwrap();
+        assert_eq!(after.last(), Some(&(1, 3)));
     }
 
     #[test]

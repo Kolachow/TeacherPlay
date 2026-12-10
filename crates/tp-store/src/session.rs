@@ -81,7 +81,9 @@ pub struct SessionState {
     pub files: FilesState,
     pub playback: PlaybackState,
     pub waveform: WaveformView,
-    /// Fragment w linii szczegółowej (`None` = linia pusta).
+    /// Fragment w linii szczegółowej w modelu 1.0 (`None` = linia pusta). Od 1.1 zawartość
+    /// linii jest w bazie per playlista ([`Store::detail_line`]); migracja 3 przenosi zapis
+    /// 1.0 do [`Store::legacy_detail`]. Pole zostaje dla zgodności UI do jego przebudowy.
     pub detail: Option<DetailFragment>,
     pub silence: SilenceState,
 }

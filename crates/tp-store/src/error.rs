@@ -71,6 +71,14 @@ pub enum Error {
     #[error("plik playlisty przekracza limit: {0}")]
     PlaylistFileTooLarge(&'static str),
 
+    /// Nieprawidłowa część linii szczegółowej (pusty zakres, przerwa ponad limit).
+    #[error("nieprawidłowa część linii szczegółowej: {0}")]
+    InvalidDetailItem(&'static str),
+
+    /// Przekroczony limit linii szczegółowej (liczba części albo zapisanych list).
+    #[error("przekroczony limit: {0}")]
+    DetailLimit(&'static str),
+
     /// Wartość w bazie nie pasuje do oczekiwanego typu (uszkodzona lub ręcznie zmieniona baza).
     #[error("nieprawidłowe dane w bazie: {0}")]
     InvalidData(String),

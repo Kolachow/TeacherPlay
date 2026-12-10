@@ -1,14 +1,22 @@
 //! Import i eksport playlist: plik `.tpplaylist` (PLAN.md §3.3 „Import/eksport playlist”).
 //!
-//! # Format (wersja 1)
+//! # Format (wersja 2; wersja 1 = bez linii szczegółowej)
 //!
 //! Archiwum ZIP:
 //! - `playlist.json` (UTF-8) – dokument opisany przez [`FORMAT_NAME`], [`FORMAT_VERSION`]:
-//!   `{ "format": "tpplaylist", "version": 1, "app_version": "…", "name": "…", "items": [ … ] }`.
+//!   `{ "format": "tpplaylist", "version": 2, "app_version": "…", "name": "…", "items": [ … ],
+//!   "detail": linia|brak, "detail_lists": [ {"name": "…", …linia} ] }`.
 //!   Pozycja: `{ "title": "…"|null, "sha256": "<64 znaki hex>", "ext": "mp3", "original_name":
 //!   "…", "size_bytes": 123, "pauses": [ {"at": ramka, "action": "skip"} |
 //!   {"at": ramka, "action": "length", "ms": 2500} ], "markers": [ {"at": ramka, "label": "…",
 //!   "color": 16711680|null} ] }`. Ramki są w ramkach źródła (jak w bazie).
+//!   Linia (szczegółowa albo zapisana lista fragmentów, od wersji 2): `{ "items": [ {"sha256":
+//!   "…", "ext": "mp3", "original_name": "…", "size_bytes": 123, "start": ramka, "end": ramka,
+//!   "gap_ms": 600} ], "start": {"item": numer części od 0, "at": ramka}|null }`. Nagrania
+//!   części są dopasowywane jak nagrania pozycji (także te, których nie ma w żadnej pozycji).
+//!   Eksport zapisuje `version: 1`, gdy playlista nie ma linii ani zapisanych list (plik
+//!   czyta wtedy także program 1.0), a `version: 2` w przeciwnym razie (1.0 odrzuci go jako
+//!   „z nowszej wersji” zamiast po cichu zgubić linię).
 //! - `audio/<sha256>.<ext>` – opcjonalnie nagrania (tryb [`ExportMode::WithRecordings`]),
 //!   zapisane bez kompresji (dźwięk jest już skompresowany).
 //!
@@ -21,14 +29,16 @@
 //!   z zatwierdzonego hasha i rozszerzenia (`audio/<sha256>.<ext>`), więc `..\` i ścieżki
 //!   bezwzględne nie mają jak zadziałać. Pliki trafiają do biblioteki pod nazwą z hasha treści.
 //! - Limity ([`ImportLimits`]): rozmiar archiwum, liczba wpisów, `playlist.json`, liczba pozycji,
-//!   pauz i znaczników, rozmiar jednego nagrania i wszystkich razem. Dane są czytane z twardym
+//!   pauz i znaczników, części jednej linii i zapisanych list, rozmiar jednego nagrania
+//!   i wszystkich razem. Dane są czytane z twardym
 //!   limitem bajtów, a nie według rozmiaru zadeklarowanego w nagłówku (ochrona przed „zip bomb”).
 //! - Tylko dźwięk: rozszerzenie pozycji musi być jednym z obsługiwanych formatów audio; wideo
 //!   odrzuca cały import ([`Error::VideoNotSupported`]).
 //! - Nagranie z archiwum jest przyjmowane tylko wtedy, gdy SHA-256 jego treści zgadza się z
 //!   hashem w nazwie; inaczej jest pomijane (ostrzeżenie), a pozycja dostaje nagranie „brakujące”.
-//! - Teksty są oczyszczane ze znaków sterujących i przycinane; nieprawidłowe pauzy i znaczniki
-//!   są pomijane z ostrzeżeniem.
+//! - Teksty są oczyszczane ze znaków sterujących i przycinane; nieprawidłowe pauzy, znaczniki,
+//!   części linii (pusty zakres, przerwa ponad limit) i znaczniki startu są pomijane
+//!   z ostrzeżeniem.
 //!
 //! # Dopasowanie nagrań
 //!
@@ -48,22 +58,28 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use rusqlite::{params, Connection, Transaction, TransactionBehavior};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use tp_core::{PauseAction, PauseOverride};
+use tp_core::{FrameRange, PauseAction, PauseOverride, StartMarker, MAX_DETAIL_ITEMS, MAX_GAP_MS};
 use zip::result::ZipError;
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
 use crate::command::{Edit, Run};
 use crate::db::{now_ms, Store};
+use crate::detail::{
+    normalize_detail_list_name, read_detail_rows, read_list_rows, read_list_rows_of, DetailRow,
+    MAX_DETAIL_LISTS,
+};
 use crate::error::{Error, Result};
-use crate::library::{AudioKind, MediaId};
+use crate::library::{AudioKind, MediaId, MediaRecord};
 use crate::model::{NewMarker, PlaylistId};
 use crate::playlist::{insert_playlist, normalize_playlist_name};
 
 /// Wartość pola `format` w `playlist.json`.
 pub const FORMAT_NAME: &str = "tpplaylist";
 /// Bieżąca (i najnowsza obsługiwana) wersja formatu.
-pub const FORMAT_VERSION: u32 = 1;
+pub const FORMAT_VERSION: u32 = 2;
+/// Wersja zapisywana, gdy playlista nie ma linii szczegółowej ani zapisanych list.
+const FORMAT_VERSION_PLAIN: u32 = 1;
 /// Zalecane rozszerzenie pliku.
 pub const FILE_EXTENSION: &str = "tpplaylist";
 
@@ -91,6 +107,48 @@ struct Doc {
     name: String,
     #[serde(default)]
     items: Vec<ItemDoc>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    detail: Option<LineDoc>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    detail_lists: Vec<NamedLineDoc>,
+}
+
+#[derive(Serialize, Deserialize, Default)]
+struct LineDoc {
+    #[serde(default)]
+    items: Vec<DetailItemDoc>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    start: Option<StartDoc>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct NamedLineDoc {
+    #[serde(default)]
+    name: String,
+    #[serde(default)]
+    items: Vec<DetailItemDoc>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    start: Option<StartDoc>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct DetailItemDoc {
+    sha256: String,
+    ext: String,
+    #[serde(default)]
+    original_name: String,
+    #[serde(default)]
+    size_bytes: u64,
+    start: u64,
+    end: u64,
+    #[serde(default)]
+    gap_ms: u32,
+}
+
+#[derive(Serialize, Deserialize)]
+struct StartDoc {
+    item: usize,
+    at: u64,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -144,6 +202,10 @@ pub enum ExportMode {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ExportReport {
     pub items: usize,
+    /// Części linii szczegółowej i zapisanych list (łącznie).
+    pub detail_items: usize,
+    /// Zapisane listy fragmentów.
+    pub detail_lists: usize,
     /// Liczba plików audio zapisanych w archiwum.
     pub recordings_included: usize,
     /// Hashe nagrań, których pliku brakowało w bibliotece (nie trafiły do archiwum).
@@ -161,6 +223,10 @@ pub struct ImportLimits {
     pub max_modifications: usize,
     pub max_recording_bytes: u64,
     pub max_total_recording_bytes: u64,
+    /// Części jednej linii (szczegółowej albo zapisanej listy).
+    pub max_detail_items: usize,
+    /// Zapisane listy fragmentów.
+    pub max_detail_lists: usize,
 }
 
 impl Default for ImportLimits {
@@ -174,6 +240,8 @@ impl Default for ImportLimits {
             max_modifications: 500_000,
             max_recording_bytes: GIB,
             max_total_recording_bytes: 4 * GIB,
+            max_detail_items: MAX_DETAIL_ITEMS,
+            max_detail_lists: MAX_DETAIL_LISTS,
         }
     }
 }
@@ -198,6 +266,13 @@ pub enum ImportWarning {
     RecordingTooLarge { sha256: String },
     /// Nagrania z archiwum nie dało się odczytać (np. zaszyfrowane) – pominięto.
     RecordingUnreadable { sha256: String },
+    /// Pominięto nieprawidłową część linii (`list = None` – linia szczegółowa, inaczej numer
+    /// zapisanej listy od 0; `item` – numer części od 0).
+    InvalidDetailItem { list: Option<usize>, item: usize },
+    /// Pominięto nieprawidłowy znacznik startu linii (`list` jak wyżej).
+    InvalidDetailStart { list: Option<usize> },
+    /// Zapisana lista bez poprawnej nazwy dostała nazwę zastępczą (`#<numer od 1>`).
+    DetailListRenamed { list: usize },
 }
 
 /// Wynik importu.
@@ -207,6 +282,9 @@ pub struct ImportReport {
     pub playlist: PlaylistId,
     pub name: String,
     pub items: usize,
+    /// Części linii szczegółowej i zapisanych list (łącznie).
+    pub detail_items: usize,
+    pub detail_lists: usize,
     /// Nagrania skopiowane z archiwum do biblioteki.
     pub recordings_added: usize,
     /// Nagrania, które już były w bibliotece.
@@ -382,24 +460,67 @@ impl Store {
                     })
                     .collect(),
             });
-            if mode == ExportMode::WithRecordings
-                && !recordings.iter().any(|r| r.0 == media.sha256)
-                && !missing.contains(&media.sha256)
-            {
-                let path = self.media_path(&media);
-                if path.is_file() {
-                    recordings.push((media.sha256.clone(), media.kind, path, media.size_bytes));
-                } else {
-                    missing.push(media.sha256.clone());
-                }
+            if mode == ExportMode::WithRecordings {
+                self.want_recording(&media.sha256, Some(&media), &mut recordings, &mut missing);
             }
         }
+
+        // Linia szczegółowa i zapisane listy (nagrania także spoza pozycji playlisty).
+        let mut detail_items = 0;
+        let mut line_doc = |rows: &[DetailRow]| -> Result<LineDoc> {
+            let mut doc = LineDoc::default();
+            for (i, row) in rows.iter().enumerate() {
+                let media = self.media_by_hash(&row.sha256)?;
+                if mode == ExportMode::WithRecordings {
+                    self.want_recording(&row.sha256, media.as_ref(), &mut recordings, &mut missing);
+                }
+                doc.items.push(DetailItemDoc {
+                    sha256: row.sha256.clone(),
+                    ext: row.ext.clone(),
+                    original_name: media
+                        .as_ref()
+                        .map_or_else(|| row.name.clone(), |m| m.original_name.clone()),
+                    size_bytes: media.as_ref().map_or(0, |m| m.size_bytes),
+                    start: row.start,
+                    end: row.end,
+                    gap_ms: row.gap_ms,
+                });
+                if let Some(at) = row.start_at {
+                    doc.start = Some(StartDoc { item: i, at });
+                }
+            }
+            detail_items += rows.len();
+            Ok(doc)
+        };
+        let working = read_detail_rows(self.conn(), playlist)?;
+        let detail = if working.is_empty() {
+            None
+        } else {
+            Some(line_doc(&working)?)
+        };
+        let mut detail_lists = Vec::new();
+        for list in read_list_rows_of(self.conn(), playlist)? {
+            let line = line_doc(&read_list_rows(self.conn(), list.id)?)?;
+            detail_lists.push(NamedLineDoc {
+                name: list.name,
+                items: line.items,
+                start: line.start,
+            });
+        }
+        let version = if detail.is_none() && detail_lists.is_empty() {
+            FORMAT_VERSION_PLAIN
+        } else {
+            FORMAT_VERSION
+        };
+        let lists_count = detail_lists.len();
         let doc = Doc {
             format: FORMAT_NAME.into(),
-            version: FORMAT_VERSION,
+            version,
             app_version: Some(env!("CARGO_PKG_VERSION").into()),
             name: record.name,
             items: docs,
+            detail,
+            detail_lists,
         };
 
         let file_name = dest
@@ -417,9 +538,32 @@ impl Store {
 
         Ok(ExportReport {
             items: items.len(),
+            detail_items,
+            detail_lists: lists_count,
             recordings_included: recordings.len(),
             recordings_missing: missing,
         })
+    }
+}
+
+impl Store {
+    /// Dopisuje nagranie do archiwum (każde raz) albo do listy brakujących plików.
+    fn want_recording(
+        &self,
+        sha: &str,
+        media: Option<&MediaRecord>,
+        recordings: &mut Vec<(String, AudioKind, PathBuf, u64)>,
+        missing: &mut Vec<String>,
+    ) {
+        if recordings.iter().any(|r| r.0 == sha) || missing.iter().any(|m| m == sha) {
+            return;
+        }
+        match media {
+            Some(m) if self.media_path(m).is_file() => {
+                recordings.push((m.sha256.clone(), m.kind, self.media_path(m), m.size_bytes));
+            }
+            _ => missing.push(sha.to_owned()),
+        }
     }
 }
 
@@ -475,10 +619,26 @@ struct MediaSpec {
     name: String,
 }
 
+/// Zwalidowana część linii.
+struct PlannedDetail {
+    media: usize,
+    range: FrameRange,
+    gap_ms: u32,
+}
+
+/// Zwalidowana linia: części i znacznik startu (numer części w `items`, ramka).
+#[derive(Default)]
+struct PlannedLine {
+    items: Vec<PlannedDetail>,
+    start: Option<(usize, u64)>,
+}
+
 struct Plan {
     name: String,
     items: Vec<PlannedItem>,
     media: Vec<MediaSpec>,
+    detail: PlannedLine,
+    lists: Vec<(String, PlannedLine)>,
     warnings: Vec<ImportWarning>,
 }
 
@@ -545,6 +705,8 @@ impl Store {
             name,
             items,
             media,
+            detail,
+            lists,
             mut warnings,
         } = plan;
 
@@ -650,6 +812,19 @@ impl Store {
             }
             .run(&tx, playlist, &mut run)?;
         }
+        // Zapisane listy budowane w linii roboczej, zapisywane i czyszczone, potem właściwa
+        // linia – te same sprawdzenia co przy komendach użytkownika.
+        let mut detail_items = 0;
+        let lists_count = lists.len();
+        for (list_name, line) in &lists {
+            detail_items += insert_planned_line(&tx, playlist, line, &ids, &mut run)?;
+            Edit::SaveDetailList {
+                name: list_name.clone(),
+            }
+            .run(&tx, playlist, &mut run)?;
+            Edit::ClearDetailLine.run(&tx, playlist, &mut run)?;
+        }
+        detail_items += insert_planned_line(&tx, playlist, &detail, &ids, &mut run)?;
         // Import nie jest krokiem cofania – zmiany nie trafiają do `undo_log`.
         tx.commit()?;
 
@@ -657,12 +832,42 @@ impl Store {
             playlist,
             name,
             items: item_count,
+            detail_items,
+            detail_lists: lists_count,
             recordings_added,
             recordings_present,
             missing,
             warnings,
         })
     }
+}
+
+/// Wstawia zwalidowaną linię do linii roboczej playlisty; zwraca liczbę części.
+fn insert_planned_line(
+    conn: &Connection,
+    playlist: PlaylistId,
+    line: &PlannedLine,
+    ids: &[MediaId],
+    run: &mut Run,
+) -> Result<usize> {
+    let first = run.created_detail_items.len();
+    for d in &line.items {
+        Edit::AddDetailItem {
+            media: ids[d.media],
+            range: d.range,
+            gap_after_ms: d.gap_ms,
+            index: None,
+        }
+        .run(conn, playlist, run)?;
+    }
+    if let Some((index, at)) = line.start {
+        let item = run.created_detail_items[first + index];
+        Edit::SetDetailStart {
+            start: Some(StartMarker { item, at }),
+        }
+        .run(conn, playlist, run)?;
+    }
+    Ok(line.items.len())
 }
 
 /// Nagranie z pliku po dopasowaniu do biblioteki.
@@ -739,6 +944,18 @@ fn validate(doc: Doc, fallback_name: &str, limits: &ImportLimits) -> Result<Plan
     let mut items = Vec::with_capacity(doc.items.len());
     let mut modifications = 0usize;
 
+    if doc.detail_lists.len() > limits.max_detail_lists {
+        return Err(Error::PlaylistFileTooLarge("liczba zapisanych list"));
+    }
+    let too_long = |line_items: usize| line_items > limits.max_detail_items;
+    if doc.detail.as_ref().is_some_and(|d| too_long(d.items.len()))
+        || doc.detail_lists.iter().any(|l| too_long(l.items.len()))
+    {
+        return Err(Error::PlaylistFileTooLarge(
+            "liczba części linii szczegółowej",
+        ));
+    }
+
     for (index, it) in doc.items.into_iter().enumerate() {
         modifications = modifications
             .saturating_add(it.pauses.len())
@@ -746,32 +963,14 @@ fn validate(doc: Doc, fallback_name: &str, limits: &ImportLimits) -> Result<Plan
         if modifications > limits.max_modifications {
             return Err(Error::PlaylistFileTooLarge("liczba pauz i znaczników"));
         }
-        if !is_sha256_hex(&it.sha256) {
-            return Err(Error::InvalidPlaylistFile(format!(
-                "pozycja {index}: nieprawidłowy hash"
-            )));
-        }
-        let sha = it.sha256.to_ascii_lowercase();
-        // Wideo i nieznane formaty odrzucają cały plik (tylko dźwięk).
-        let kind = AudioKind::from_extension(&it.ext).map_err(|e| match e {
-            Error::UnsupportedFormat(ext) => Error::InvalidPlaylistFile(format!(
-                "pozycja {index}: nieobsługiwane rozszerzenie {:?}",
-                clean_text(&ext, 16)
-            )),
-            other => other,
-        })?;
-        let media_index = *by_hash.entry(sha.clone()).or_insert_with(|| {
-            let mut name = display_name(&it.original_name);
-            if name.is_empty() {
-                name = format!("{}.{}", &sha[..8], kind.extension());
-            }
-            media.push(MediaSpec {
-                sha: sha.clone(),
-                kind,
-                name,
-            });
-            media.len() - 1
-        });
+        let media_index = register_media(
+            &mut media,
+            &mut by_hash,
+            &it.sha256,
+            &it.ext,
+            &it.original_name,
+            &format!("pozycja {index}"),
+        )?;
 
         // Ostatnia pauza dla danej ramki wygrywa (klucz bazy: pozycja + ramka).
         let mut pauses: BTreeMap<u64, PauseAction> = BTreeMap::new();
@@ -814,12 +1013,129 @@ fn validate(doc: Doc, fallback_name: &str, limits: &ImportLimits) -> Result<Plan
             markers,
         });
     }
+    let detail = match doc.detail {
+        Some(d) => plan_line(
+            d.items,
+            d.start,
+            None,
+            &mut media,
+            &mut by_hash,
+            &mut warnings,
+        )?,
+        None => PlannedLine::default(),
+    };
+    let mut lists = Vec::with_capacity(doc.detail_lists.len());
+    for (i, l) in doc.detail_lists.into_iter().enumerate() {
+        let line = plan_line(
+            l.items,
+            l.start,
+            Some(i),
+            &mut media,
+            &mut by_hash,
+            &mut warnings,
+        )?;
+        let name = normalize_detail_list_name(&clean_text(&l.name, 10_000)).unwrap_or_else(|_| {
+            warnings.push(ImportWarning::DetailListRenamed { list: i });
+            format!("#{}", i + 1)
+        });
+        lists.push((name, line));
+    }
     Ok(Plan {
         name,
         items,
         media,
+        detail,
+        lists,
         warnings,
     })
+}
+
+/// Sprawdza opis nagrania (hash, rozszerzenie – wideo odrzuca cały plik) i zwraca jego numer
+/// w `media` (każdy hash raz).
+fn register_media(
+    media: &mut Vec<MediaSpec>,
+    by_hash: &mut HashMap<String, usize>,
+    sha256: &str,
+    ext: &str,
+    original_name: &str,
+    what: &str,
+) -> Result<usize> {
+    if !is_sha256_hex(sha256) {
+        return Err(Error::InvalidPlaylistFile(format!(
+            "{what}: nieprawidłowy hash"
+        )));
+    }
+    let sha = sha256.to_ascii_lowercase();
+    // Wideo i nieznane formaty odrzucają cały plik (tylko dźwięk).
+    let kind = AudioKind::from_extension(ext).map_err(|e| match e {
+        Error::UnsupportedFormat(ext) => Error::InvalidPlaylistFile(format!(
+            "{what}: nieobsługiwane rozszerzenie {:?}",
+            clean_text(&ext, 16)
+        )),
+        other => other,
+    })?;
+    Ok(*by_hash.entry(sha.clone()).or_insert_with(|| {
+        let mut name = display_name(original_name);
+        if name.is_empty() {
+            name = format!("{}.{}", &sha[..8], kind.extension());
+        }
+        media.push(MediaSpec {
+            sha: sha.clone(),
+            kind,
+            name,
+        });
+        media.len() - 1
+    }))
+}
+
+/// Waliduje linię: nieprawidłowe części i znacznik startu są pomijane z ostrzeżeniem.
+fn plan_line(
+    items: Vec<DetailItemDoc>,
+    start: Option<StartDoc>,
+    list: Option<usize>,
+    media: &mut Vec<MediaSpec>,
+    by_hash: &mut HashMap<String, usize>,
+    warnings: &mut Vec<ImportWarning>,
+) -> Result<PlannedLine> {
+    let what = match list {
+        None => "linia szczegółowa".to_owned(),
+        Some(i) => format!("lista fragmentów {i}"),
+    };
+    let mut line = PlannedLine::default();
+    // Numer części w pliku → numer w `line.items` (pominięte części nie mają numeru).
+    let mut kept: Vec<Option<usize>> = Vec::with_capacity(items.len());
+    for (i, d) in items.into_iter().enumerate() {
+        let media_index = register_media(
+            media,
+            by_hash,
+            &d.sha256,
+            &d.ext,
+            &d.original_name,
+            &format!("{what}, część {i}"),
+        )?;
+        match FrameRange::new(d.start, d.end) {
+            Some(range) if d.gap_ms <= MAX_GAP_MS => {
+                kept.push(Some(line.items.len()));
+                line.items.push(PlannedDetail {
+                    media: media_index,
+                    range,
+                    gap_ms: d.gap_ms,
+                });
+            }
+            _ => {
+                kept.push(None);
+                warnings.push(ImportWarning::InvalidDetailItem { list, item: i });
+            }
+        }
+    }
+    if let Some(s) = start {
+        let target = kept.get(s.item).copied().flatten();
+        match target {
+            Some(k) if line.items[k].range.contains(s.at) => line.start = Some((k, s.at)),
+            _ => warnings.push(ImportWarning::InvalidDetailStart { list }),
+        }
+    }
+    Ok(line)
 }
 
 /// Czyta `audio/<hash>.<ext>` z archiwum do pliku tymczasowego w bibliotece, weryfikując hash
