@@ -8,6 +8,7 @@
 //! - [`command`]: komendy zmieniające playlistę (pojedyncze i złożone).
 //! - [`detail`]: linia szczegółowa (sekwencja części z różnych nagrań) i zapisane listy
 //!   fragmentów playlisty.
+//! - [`duplicate`]: „Zapisz jako…” – kopia playlisty w jednej transakcji.
 //! - [`history`]: cofanie/ponawianie per playlista, zapisane w bazie.
 //! - [`playlist`]: playlisty, pozycje, „Wyślij do playlisty”.
 //! - [`exchange`]: import i eksport plików `.tpplaylist`.
@@ -19,6 +20,7 @@
 pub mod command;
 pub mod db;
 pub mod detail;
+pub mod duplicate;
 pub mod error;
 pub mod exchange;
 pub mod history;
@@ -44,6 +46,7 @@ pub use detail::{
     next_detail_list_number, normalize_detail_list_name, DetailEntry, DetailListId,
     DetailListRecord, LegacyDetail, RecordingState, MAX_DETAIL_LISTS, MAX_DETAIL_LIST_NAME_CHARS,
 };
+pub use duplicate::DuplicateReport;
 pub use error::{Error, Result};
 pub use library::{
     hash_file, AudioKind, ImportOutcome, MediaHistory, MediaId, MediaInfo, MediaRecord,
