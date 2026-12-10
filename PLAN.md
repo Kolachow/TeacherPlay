@@ -27,7 +27,7 @@ Repozytorium: `github.com/Kolachow/TeacherPlay`, licencja **GPL-3.0-or-later** (
 
 | # | Temat | Decyzja |
 |---|---|---|
-| 1 | Formaty | MP3, WAV, OGG, FLAC, M4A/AAC, WMA oraz MP4. Dla MP4 nauczyciel wybiera: **sam dźwięk** albo **dźwięk z obrazem** (przełącznik per plik, domyślnie ustawiany w Ustawieniach) |
+| 1 | Formaty | Wyłącznie pliki dźwiękowe: MP3, WAV, OGG, FLAC, M4A/AAC, WMA. **Pliki wideo (MP4 i inne) nie są obsługiwane** (zmiana zakresu 9.12.2026). Próba dodania pliku wideo pokazuje komunikat „Obsługiwane są tylko pliki dźwiękowe” |
 | 2 | Próg ciszy | Globalny suwak czułości (dB) + minimalna długość ciszy |
 | 3 | Edycja pauzy | Pod widmem długość pauzy. Klik → wpisanie nowej wartości (pauza trwa tyle, ile wpisano: wydłużenie dokłada ciszę, skrócenie ją obcina). Przycisk „×” → pauza pomijana przy odtwarzaniu |
 | 4 | Tempo | 0,25×–2,0×, krok 0,25×, bez zmiany wysokości dźwięku |
@@ -54,8 +54,6 @@ Repozytorium: `github.com/Kolachow/TeacherPlay`, licencja **GPL-3.0-or-later** (
 - „Pomiń ścieżkę dźwiękową” = przeskok na początek następnego fragmentu z dźwiękiem (pomija bieżący fragment i pauzę po nim).
 - Zmienione długości pauz są stosowane w czasie odtwarzania (plik źródłowy nie jest modyfikowany). Eksport zmodyfikowanego audio do pliku nie jest w zakresie v1.
 - Pilot prezentacyjny wysyła standardowe klawisze (PageUp/PageDown, B lub `.`, F5/Shift+F5, Esc). Mapowanie jest konfigurowalne w ustawieniach.
-- Zmiana tempa: kod C++ Signalsmith Stretch (MIT) dołączony do repozytorium i kompilowany przez `cc` (MSVC) z własnym wiązaniem FFI, bez crate'a `signalsmith-stretch` i bez bindgen/LLVM. Prototyp sprawdzony 3.12.2026.
-- Fonty: zostają domyślne fonty egui (`epaint_default_fonts`, OFL-1.1 i Ubuntu Font Licence, dane wbudowane w program). `deny.toml` ma wyjątek tylko dla tego crate'a.
 
 ---
 
@@ -66,20 +64,17 @@ Repozytorium: `github.com/Kolachow/TeacherPlay`, licencja **GPL-3.0-or-later** (
 | Obszar | Wybór | Licencja | Uzasadnienie |
 |---|---|---|---|
 | GUI | **egui + eframe** (renderer `glow`, nie `wgpu`) | MIT/Apache-2.0 | Najmniejszy binarny i najmniejsze zużycie RAM, natywne rysowanie własnego widma, łatwe motywy w locie, jeden `.exe`. Slint byłby ładniejszy „z pudełka”, ale jego licencja (GPL/royalty-free/komercyjna) komplikuje sprawę, a rysowanie dużych widm jest tam trudniejsze. |
-| Dekodowanie | **Symphonia 0.6** (MP3, WAV, OGG/Vorbis, FLAC, AAC/M4A, MP4/ISO-MP4) | MPL-2.0 | Czysty Rust, zgodny z GPL-3.0. |
+| Dekodowanie | **Symphonia 0.6** (MP3, WAV, OGG/Vorbis, FLAC, AAC/M4A) | MPL-2.0 | Czysty Rust, zgodny z GPL-3.0. |
 | Dekodowanie WMA (+ awaryjnie wszystko inne) | **Windows Media Foundation** przez crate `windows` | MIT/Apache-2.0 | Wbudowany w Windows 10/11, zero dodatkowych DLL, brak FFmpeg. |
-| Dekodowanie wideo (MP4: H.264/HEVC) | **Windows Media Foundation** (Source Reader + Video Processor → klatki RGB32) | systemowe | Kodeki wideo dostarcza Windows, więc nie dołączamy FFmpeg ani kodeków. Brak problemów licencyjnych i patentowych, a `.exe` rośnie minimalnie. HEVC wymaga rozszerzenia z Microsoft Store; jeśli go nie ma, plik otwiera się jako sam dźwięk z komunikatem. |
 | Wyjście audio | **cpal** (WASAPI) | Apache-2.0 | Niskie opóźnienie, standard w Rust. |
-| Zmiana tempa | **Signalsmith Stretch** (kod C++ w repozytorium, kompilowany przez `cc`/MSVC, własne wiązanie FFI bez bindgen) | MIT | Wysoka jakość time-stretch bez zmiany wysokości, bez LLVM/libclang na maszynie budującej (decyzja autora 3.12.2026). Plan B: własna implementacja WSOLA w module `dsp::stretch` (wystarczająca dla mowy). |
+| Zmiana tempa | **signalsmith-stretch** (binding Rust) | MIT | Wysoka jakość time-stretch bez zmiany wysokości. Plan B: własna implementacja WSOLA w module `dsp::stretch` (wystarczająca dla mowy). |
 | Resampling | **rubato** | MIT | Do ujednolicenia częstotliwości próbkowania z urządzeniem. |
 | Dane | **rusqlite** (feature `bundled`) | MIT | Jeden plik bazy, transakcje = brak utraty danych. |
 | Serializacja | serde + serde_json | MIT/Apache | Import/eksport, snapshoty. |
 | i18n | **fluent** (`fluent-bundle`) + pliki `.ftl` | MIT/Apache | Odmiana liczb (ważne w PL), zmiana w locie. |
-| HTTP (aktualizacje) | **ureq** + rustls | MIT/Apache | Lekki, synchroniczny, bez tokio. |
+| HTTP (aktualizacje) | **WinHTTP** (crate `windows`) | MIT/Apache | Decyzja autora 10.12.2026 zamiast ureq+rustls: systemowy TLS i proxy, brak własnej kryptografii, ok. 1,5 MB mniej. |
 | Weryfikacja podpisu | `WinVerifyTrust` przez crate `windows` | — | Program instaluje tylko aktualizacje podpisane tym samym certyfikatem. |
 | Instalator | **Inno Setup 6** | licencja Inno (wolno używać w projektach GPL) | Wbudowane tłumaczenia wszystkich 6 języków, wybór instalacji per-user / dla wszystkich, skrypty Pascal (limit 3 s na sprawdzenie GitHub). |
-
-> Wersje i funkcje (features) zweryfikowane 3.12.2026, razem z odstępstwami od tej tabeli: `PROGRESS.md` → „Zweryfikowany stos”.
 
 ### 3.2 Struktura repozytorium (Cargo workspace)
 
@@ -91,7 +86,6 @@ TeacherPlay/
 ├─ crates/
 │  ├─ tp-core/        # model danych, komendy undo/redo, detekcja ciszy, harmonogram odtwarzania (bez GUI, w pełni testowalny)
 │  ├─ tp-audio/       # dekodowanie (Symphonia + Media Foundation), cache widma, silnik odtwarzania, time-stretch
-│  ├─ tp-video/       # dekodowanie wideo MP4 przez Media Foundation, kolejka klatek, synchronizacja z zegarem audio
 │  ├─ tp-store/       # SQLite, biblioteka plików, migracje schematu, snapshoty, import/eksport
 │  ├─ tp-i18n/        # Fluent + pliki locales/*.ftl
 │  ├─ tp-update/      # sprawdzanie GitHub, pobieranie, weryfikacja, przełączanie wersji, rollback
@@ -123,14 +117,6 @@ TeacherPlay/
 - Silnik odtwarzania czyta harmonogram, a nie surowy plik. Dzięki temu „Pomiń pauzę”, „Pomiń ścieżkę”, ±5/10/30 s i tempo działają spójnie.
 - Przewijanie ±N s liczone jest w czasie harmonogramu (po modyfikacjach). W ustawieniach przełącznik: czas harmonogramu / czas oryginału.
 
-**Wideo MP4 (tp-video)**
-- Tryby per plik: „Sam dźwięk” / „Dźwięk z obrazem” (przełącznik nad widmem i w menu kontekstowym pliku; domyślny tryb w Ustawieniach). Przełączenie nie przerywa odtwarzania.
-- Zegarem nadrzędnym jest audio. Wątek wideo dekoduje z wyprzedzeniem 3–5 klatek i wyświetla tę, której znacznik czasu odpowiada aktualnej pozycji w harmonogramie (po przeliczeniu tempa). Przy tempie ≠ 1,0× klatki są pomijane lub powtarzane, wideo nigdy nie zmienia czasu dźwięku.
-- Pauza wydłużona przez nauczyciela: obraz zatrzymuje się na ostatniej klatce. Pauza pominięta lub „Pomiń pauzę”/„Pomiń ścieżkę”: seek wideo do najbliższej klatki kluczowej i dokładne dojście do pozycji.
-- Panel wideo w oknie głównym (tylko w trybie „Dźwięk z obrazem”): w układzie klasycznym zastępuje prawą połowę górnej części (playlisty chowają się w zakładce), w „Studio” nad widmem, w „Lekcja” zajmuje środek ekranu. Rozmiar panelu regulowany przeciąganiem, proporcje obrazu zachowane. Zgodnie z decyzją 11 nie ma osobnego okna.
-- W trybie „Sam dźwięk” wideo nie jest w ogóle dekodowane (zero dodatkowego CPU).
-- Budżet: odtwarzanie wideo 1080p ≤ 15% CPU (dekodowanie sprzętowe DXVA przez Media Foundation, gdy dostępne).
-
 **Undo/Redo (tp-core)**
 - Wzorzec Command: każda zmiana (długość pauzy, pominięcie, znacznik, auto-podział, zmiana playlisty, wysłanie do playlisty) to komenda z `apply`/`revert`.
 - Auto-podział to jedna komenda złożona, więc jedno Ctrl+Z cofa całość.
@@ -159,7 +145,7 @@ Tabele: `media` (hash, nazwa oryginalna, długość, format), `playlist`, `playl
 - Plik `.tpplaylist` (ZIP): `playlist.json` + opcjonalnie pliki audio. Opcja „eksportuj z nagraniami” / „tylko modyfikacje”. Import dopasowuje nagrania po hashu.
 
 ### 3.4 Zgodność licencji
-Wszystkie zależności mają licencje zgodne z GPL-3.0: głównie MIT, Apache-2.0 i MPL-2.0, a pośrednio także BSD, ISC, Zlib, Unicode-3.0, BSL-1.0, CC0 i CDLA-Permissive-2.0 (lista `allow` w `deny.toml`). Jedyny wyjątek to dane fontów egui (`epaint_default_fonts`: OFL-1.1 i Ubuntu Font Licence), dopuszczone decyzją autora tylko dla tego crate'a. Program wydajemy jako **GPL-3.0-or-later**. CI uruchamia `cargo deny check licenses` i blokuje zależność z niezgodną licencją. Nie używamy FFmpeg, więc nie ma kwestii patentowych ani LGPL.
+Wszystkie zależności to MIT, Apache-2.0 lub MPL-2.0, zgodne z GPL-3.0. Program wydajemy jako **GPL-3.0-or-later**. CI uruchamia `cargo deny check licenses` i blokuje zależność z niezgodną licencją. Nie używamy FFmpeg, więc nie ma kwestii patentowych ani LGPL.
 
 ### 3.5 Lekkość (budżety, sprawdzane w Fazie 7)
 - `.exe` aplikacji ≤ 15 MB, launcher ≤ 1 MB, instalator ≤ 10 MB.
@@ -168,6 +154,46 @@ Wszystkie zależności mają licencje zgodne z GPL-3.0: głównie MIT, Apache-2.
 - Profil release: `lto = "fat"`, `codegen-units = 1`, `opt-level = 3`, `strip = true`, `panic = "abort"`.
 
 ---
+
+### 3.6 Środowisko deweloperskie: wszystko na dysku D
+Zasada autora: **wszystko, co jest instalowane lub pobierane na potrzeby budowy projektu, trafia na dysk D**, żeby maksymalnie oszczędzać miejsce na C. Dotyczy to środowiska programisty, a nie gotowego programu (TeacherPlay u nauczycieli nadal trzyma dane w `%APPDATA%`, zgodnie z decyzją 8).
+
+| Co | Gdzie na D |
+|---|---|
+| Repozytorium | `D:\Dev\TeacherPlay` |
+| Toolchain Rust (rustup) | `RUSTUP_HOME = D:\DevTools\rustup` |
+| Cargo, rejestr crate'ów, cache, narzędzia `cargo install` (np. `cargo-deny`) | `CARGO_HOME = D:\DevTools\cargo` |
+| Wyniki kompilacji | `CARGO_TARGET_DIR = D:\DevCache\cargo-target` |
+| Pliki tymczasowe buildów i testów | `TEMP = TMP = D:\DevCache\temp` (tylko dla sesji projektu, patrz niżej) |
+| Visual Studio Build Tools (linker MSVC) | `--installPath D:\DevTools\VSBuildTools`, cache instalatora `--path cache=D:\DevCache\VSInstaller`, pliki współdzielone `--path shared=D:\DevTools\VSShared` |
+| Inno Setup 6 | `D:\DevTools\InnoSetup6` (instalacja z `/DIR=`) |
+| Git, GitHub CLI (`gh`) | `D:\DevTools\Git`, `D:\DevTools\gh` |
+| Pobrane instalatory, pliki testowe audio, eksporty z Canva przed dodaniem do repo | `D:\DevCache\downloads` |
+| Testowe instalacje TeacherPlay (Faza 6–7) | `D:\DevCache\test-install` (instalator uruchamiany z `/DIR=`) |
+
+**Jak to ustawić (Faza 0, pierwszy krok, zanim cokolwiek zostanie pobrane):**
+1. Zmienne użytkownika na stałe (PowerShell, raz):
+   ```powershell
+   New-Item -ItemType Directory -Force D:\Dev, D:\DevTools, D:\DevCache\temp, D:\DevCache\cargo-target, D:\DevCache\downloads | Out-Null
+   [Environment]::SetEnvironmentVariable('RUSTUP_HOME', 'D:\DevTools\rustup', 'User')
+   [Environment]::SetEnvironmentVariable('CARGO_HOME', 'D:\DevTools\cargo', 'User')
+   [Environment]::SetEnvironmentVariable('CARGO_TARGET_DIR', 'D:\DevCache\cargo-target', 'User')
+   # dopisz D:\DevTools\cargo\bin do PATH użytkownika
+   ```
+   Dopiero potem uruchom `rustup-init.exe` (instalator respektuje `RUSTUP_HOME` i `CARGO_HOME`). Sprawdzenie: `rustup show home` i `cargo --version` wskazują na D.
+2. `TEMP`/`TMP` ustawiamy **tylko dla projektu**, nie globalnie (zmiana globalna przeniosłaby pliki tymczasowe wszystkich programów Windows): w `.claude/settings.json` repozytorium:
+   ```json
+   { "env": { "TEMP": "D:\\DevCache\\temp", "TMP": "D:\\DevCache\\temp",
+              "CARGO_HOME": "D:\\DevTools\\cargo", "RUSTUP_HOME": "D:\\DevTools\\rustup",
+              "CARGO_TARGET_DIR": "D:\\DevCache\\cargo-target" } }
+   ```
+   oraz w `scripts/dev-env.ps1` (wywoływany na początku `build-release.ps1`, `sign.ps1`, `publish.ps1`).
+3. Testy Rust używają `tempfile` z katalogiem z `TEMP`, więc też trafiają na D.
+4. Skrypt `scripts/check-dev-env.ps1` sprawdza, że wszystkie powyższe ścieżki są na D, i kończy się błędem, jeśli nie. Uruchamiany na starcie każdej fazy.
+
+**Czego nie da się przenieść z C** (Claude Code ma o tym uprzedzić, a nie obchodzić na siłę): Windows SDK instalowany przez Visual Studio Installer (ok. 1–3 GB w `C:\Program Files (x86)\Windows Kits`, zawiera `signtool`), niewielkie pliki rejestracyjne instalatorów, oraz samo Claude Code i SimplySign Desktop, jeśli zostały już zainstalowane na C (SimplySign przy nowej instalacji można wskazać na D). Systemowa Media Foundation jest częścią Windows i niczego nie pobiera.
+
+CI na GitHub Actions działa na serwerach GitHub i tej zasady nie dotyczy.
 
 ## 4. Instalator, aktualizacje, rollback
 
@@ -195,7 +221,7 @@ Wszystkie zależności mają licencje zgodne z GPL-3.0: głównie MIT, Apache-2.
 ### 4.3 Powrót do poprzedniej wersji
 - Klik „Wróć…”: ustawienie `active = previous`, `pinned = true`, przywrócenie snapshotu bazy z momentu sprzed aktualizacji, restart przez launcher.
 - Gdy `pinned = true`: brak automatycznej instalacji. Przy każdym starcie mały tekst u góry: *„Dostępna jest nowa wersja 1.3.0. [Zainstaluj] [×]”*. „×” ukrywa go do następnego uruchomienia.
-- **Ochrona danych:** migracje schematu bazy są tylko „w przód”, a przed każdą migracją wykonywany jest snapshot. Rollback przywraca snapshot. Zmiany zrobione w nowej wersji przed rollbackiem są zachowywane w `snapshots\rolled-back-<data>\` (nic nie znika bezpowrotnie).
+- **Ochrona danych:** migracje schematu bazy są tylko „w przód”, a przed każdą migracją wykonywany jest snapshot. Rollback przywraca snapshot tylko wtedy, gdy nowsza wersja zmieniła schemat bazy (decyzja autora 10.12.2026); przy tym samym schemacie baza zostaje. Zmiany zrobione w nowej wersji przed rollbackiem są zachowywane w `snapshots\rolled-back-<data>\` (nic nie znika bezpowrotnie).
 - Launcher: jeśli aktywna wersja nie wystartuje 2 razy z rzędu (brak sygnału „started” w ciągu 15 s), automatycznie wraca do poprzedniej.
 
 ### 4.4 Instalator (Inno Setup)
@@ -341,44 +367,59 @@ Zasady:
 
 Zasada: **główna sesja (Opus 5.5, effort Max) tylko planuje, dzieli zadania, przegląda wyniki i integruje.** Kod piszą subagenci z effort dobranym do zadania. Główna sesja nie czyta całych plików, które napisał subagent, tylko diff i podsumowanie.
 
-Legenda effort: **low** mechaniczne (szkielety, konfiguracja, tłumaczenia według wzorca) · **medium** typowe funkcje z jasną specyfikacją · **high** logika z wieloma przypadkami brzegowymi · **xhigh** trudne algorytmy/czas rzeczywisty/bezpieczeństwo aktualizacji · **max** tylko decyzje architektoniczne w głównej sesji.
+Legenda effort: **low** mechaniczne (szkielety, konfiguracja, tłumaczenia według wzorca) · **medium** typowe funkcje z jasną specyfikacją · **high** logika z wieloma przypadkami brzegowymi · **xhigh** trudne algorytmy/czas rzeczywisty/bezpieczeństwo aktualizacji · **max** tylko decyzje architektoniczne w głównej sesji. Od 10.12.2026 (decyzja autora) najniższy używany effort to **medium**: zadania opisane w legendzie jako „low” wykonuje się z effort medium.
 
 | Faza | Zadanie | Subagent | Model | Effort |
 |---|---|---|---|---|
-| **0. Szkielet** (~1 dzień) | Workspace, crate'y, CI (fmt, clippy, test, `cargo deny`), LICENSE, README | `scaffolder` | Sonnet 5.5 | low |
-| | Okno eframe z pustym układem klasycznym, motyw bazowy | `scaffolder` | Sonnet 5.5 | low |
-| **1. Audio** | Dekodowanie Symphonia + Media Foundation (WMA), test na 7 formatach | `rust-dev` | Opus 5.5 | medium |
+| **0. Szkielet** (~1 dzień) | Środowisko na dysku D (§3.6): zmienne, `.claude/settings.json`, `dev-env.ps1`, `check-dev-env.ps1`, instalacja narzędzi na D | `scaffolder` | Opus 5.5 | medium |
+| | Workspace, crate'y, CI (fmt, clippy, test, `cargo deny`), LICENSE, README | `scaffolder` | Opus 5.5 | medium |
+| | Okno eframe z pustym układem klasycznym, motyw bazowy | `scaffolder` | Opus 5.5 | medium |
+| **1. Audio** | Dekodowanie Symphonia + Media Foundation (WMA), test na 6 formatach | `rust-dev` | Opus 5.5 | medium |
 | | Cache widma/RMS (wielopoziomowe peaks) | `rust-dev` | Opus 5.5 | medium |
 | | Detekcja ciszy + testy na nagraniach syntetycznych | `rust-dev` | Opus 5.5 | high |
 | | Silnik odtwarzania cpal + harmonogram + time-stretch 0,25–2,0× | `audio-expert` | Opus 5.5 | xhigh |
-| | Wideo MP4: Media Foundation, kolejka klatek, synchronizacja z zegarem audio przy tempie i przeskokach | `audio-expert` | Opus 5.5 | xhigh |
-| | Panel wideo w 3 układach + przełącznik „Sam dźwięk / Dźwięk z obrazem” | `ui-dev` | Sonnet 5.5 | medium |
 | **2. Dane** | Schemat SQLite, migracje, biblioteka z hashami | `rust-dev` | Opus 5.5 | medium |
 | | Command/undo-redo, komendy złożone, zapis historii | `rust-dev` | Opus 5.5 | high |
 | | session_state: pełne przywracanie stanu | `rust-dev` | Opus 5.5 | medium |
-| | Playlisty, „Wyślij do playlisty”, import/eksport `.tpplaylist` | `rust-dev` | Sonnet 5.5 | medium |
+| | Playlisty, „Wyślij do playlisty”, import/eksport `.tpplaylist` | `rust-dev` | Opus 5.5 | medium |
+| | Podniesienie rust-version do 1.89, aktualizacja rusqlite (RUSTSEC) | `rust-dev` | Opus 5.5 | medium |
 | **3. Interfejs** | Widget widma: rysowanie, zoom, kolory, etykiety długości, edycja pauzy, „×” | `ui-dev` | Opus 5.5 | high |
 | | Linia szczegółowa + znaczniki | `ui-dev` | Opus 5.5 | medium |
-| | Pasek sterowania, ikony SVG, tooltipy, skróty, pilot | `ui-dev` | Sonnet 5.5 | medium |
-| | Panele plików i playlist, menu kontekstowe | `ui-dev` | Sonnet 5.5 | medium |
+| | Pasek sterowania, ikony SVG, tooltipy, skróty, pilot | `ui-dev` | Opus 5.5 | medium |
+| | Panele plików i playlist, menu kontekstowe | `ui-dev` | Opus 5.5 | medium |
 | | Auto-podział na części (podgląd + jedna komenda) | `rust-dev` | Opus 5.5 | high |
-| **4. Wygląd** | 3 układy, przełączanie w locie | `ui-dev` | Sonnet 5.5 | medium |
-| | 2 tryby × 6 motywów + test kontrastu | `ui-dev` | Sonnet 5.5 | low |
-| | i18n: klucze PL/EN | `ui-dev` | Sonnet 5.5 | low |
-| | Tłumaczenia ES/IT/FR/DE (program + instalator) | `translator` | Sonnet 5.5 | low |
-| | Grafiki w Canva: propozycje logo i stylu ikon, potem komplet (§7.1) | `designer` | Sonnet 5.5 | medium |
-| | Konwersja: `.ico`, BMP instalatora, uproszczenie SVG | `scaffolder` | Sonnet 5.5 | low |
+| **4. Wygląd** | 3 układy, przełączanie w locie | `ui-dev` | Opus 5.5 | medium |
+| | 2 tryby × 6 motywów + test kontrastu | `ui-dev` | Opus 5.5 | medium |
+| | i18n: klucze PL/EN | `ui-dev` | Opus 5.5 | medium |
+| | Tłumaczenia ES/IT/FR/DE (program + instalator) | `translator` | Opus 5.5 | medium |
+| | Grafiki w Canva: propozycje logo i stylu ikon, potem komplet (§7.1) | `designer` | Opus 5.5 | medium |
+| | Konwersja: `.ico`, BMP instalatora, uproszczenie SVG | `scaffolder` | Opus 5.5 | medium |
 | **5. Aktualizacje** | Launcher, `current.json`, crash-fallback | `release-eng` | Opus 5.5 | high |
 | | tp-update: GitHub, SHA-256, WinVerifyTrust, atomowa podmiana | `release-eng` | Opus 5.5 | xhigh |
 | | Baner, rollback ze snapshotem, tryb „pinned” | `rust-dev` | Opus 5.5 | high |
-| **6. Instalator** | Inno Setup: 6 języków, per-user/wszyscy, ACL ProgramData, skrót bez odtwarzania | `release-eng` | Sonnet 5.5 | medium |
+| **6. Instalator** | Inno Setup: 6 języków, per-user/wszyscy, ACL ProgramData, skrót bez odtwarzania | `release-eng` | Opus 5.5 | medium |
 | | Strona deinstalacji (własny formularz, 6 języków, tryb cichy) i czyste usuwanie, w tym profile wszystkich użytkowników | `release-eng` | Opus 5.5 | high |
 | | Sprawdzenie GitHub w limicie 3 s + przełączenie na nowszy instalator | `release-eng` | Opus 5.5 | high |
-| | Skrypty build/sign/publish (PowerShell) | `release-eng` | Sonnet 5.5 | low |
+| | Skrypty build/sign/publish (PowerShell) | `release-eng` | Opus 5.5 | medium |
+| | Zabezpieczenie DLL (statyczny CRT, `/DEPENDENTLOADFLAG`, `harden_dll_search`), VERSIONINFO i ikona w `.exe` (decyzja autora 10.12.2026) | `release-eng` | Opus 5.5 | high |
 | **7. Jakość** | Przegląd kodu całości (poprawność, bezpieczeństwo aktualizacji) | `reviewer` | Opus 5.5 | high |
-| | Testy budżetów wydajności, test „aktualizacja nie rusza danych i skrótu”, test „deinstalacja bez śladu” | `rust-dev` | Sonnet 5.5 | medium |
-| | Dokumentacja użytkownika (README w 6 językach, krótkie) | `translator` | Sonnet 5.5 | low |
-| **8. Wydanie 1.0** | Build, podpis (Mariusz), publikacja, test aktualizacji 1.0 → 1.0.1 → rollback | autor + `release-eng` | Sonnet 5.5 | low |
+| | Testy budżetów wydajności, test „aktualizacja nie rusza danych i skrótu”, test „deinstalacja bez śladu” | `rust-dev` | Opus 5.5 | medium |
+| | Dokumentacja użytkownika (README w 6 językach, krótkie) | `translator` | Opus 5.5 | medium |
+| | Poprawki z przeglądu: launcher, aktualizacje, instalator, skrypty (K1, K2, W1, W2, D2, D3, D4, D7 z `docs/review-faza7.md`) | `release-eng` | Opus 5.5 | high |
+| | Poprawki z przeglądu: tp-store, CI, niestabilny test audio (W3, W4, D1, D5, D6) | `rust-dev` | Opus 5.5 | high |
+| | Przegląd uzupełniający (obszary nieprzejrzane w 1. przebiegu) i weryfikacja poprawek | `reviewer` | Opus 5.5 | high |
+| | Poprawki z przeglądu P2: deinstalator, ACL, próg wersji (P2-W1, P2-W2, P2-W3, W1, P2-D3, próg per użytkownik) | `release-eng` | Opus 5.5 | high |
+| | Czcionki systemowe zamiast wbudowanych (D8), plik licencji stron trzecich, poprawki P2-D1, P2-D2 | `rust-dev` | Opus 5.5 | medium |
+| | Przegląd 3: dekodery `tp-audio`, `rt.rs`, `output.rs`, widoki `tp-app`, zgodność UI z §2 | `reviewer` | Opus 5.5 | high |
+| | Licencje stron trzecich w instalatorze i archiwum, lista skoków w deinstalatorze | `release-eng` | Opus 5.5 | medium |
+| | Własne okno plików bez śladu w „Ostatnich” (P2-D1), czcionki zapasowe CJK | `ui-dev` | Opus 5.5 | medium |
+| | Poprawki z przeglądu 3: audio (P3-W1, P3-W2, P3-W3, P3-D1, P3-D2) | `audio-expert` | Opus 5.5 | xhigh |
+| | Poprawki z przeglądu 3: UI (P3-W4, P3-W5, P3-D3), konfiguracja klawiszy pilota (§2), przełącznik czasu ±N s (§3.3) | `ui-dev` | Opus 5.5 | medium |
+| | Tłumaczenia nowych komunikatów Fazy 7 (ES/IT/FR/DE) | `translator` | Opus 5.5 | medium |
+| | Układ przy skalowaniu 100–200% i długich tekstach DE/FR (nakładanie w panelu playlist) | `ui-dev` | Opus 5.5 | medium |
+| **8. Wydanie 1.0** | Build, podpis (Mariusz), publikacja, test aktualizacji 1.0 → 1.0.1 → rollback | autor + `release-eng` | Opus 5.5 | medium |
+
+Od 9.12.2026 (decyzja autora) wszystkie zadania wykonuje Opus 5.5; effort według legendy.
 
 **Punkty kontrolne dla autora** (Claude Code zatrzymuje się i czeka): po Fazie 1 (odsłuch tempa i wykrywania pauz na własnych nagraniach), po Fazie 3 (obsługa widma i pauz), po Fazie 4 (wybór układu, kolorów, logo i stylu ikon), po Fazie 6 (test instalatora na czystym Windows 10 i 11).
 
@@ -390,18 +431,18 @@ Testy na Windows: CI GitHub Actions `windows-latest` uruchamia testy przy każdy
 
 Anthropic nie publikuje limitów w tokenach, więc poniższe liczby to szacunek, który trzeba skalibrować po Fazie 0–1 (sprawdź `/usage` w Claude Code).
 
-- Wielkość programu: ok. 17–25 tys. linii Rust (w tym ok. 2–3 tys. na wideo) + ~1,5 tys. linii instalatora i skryptów + ~6 × 400 linii tłumaczeń.
-- **Wariant oszczędny (zalecany, opisany w §10):** łącznie ok. **70–105% jednego tygodniowego limitu Max 20x** (wideo dokłada ok. 10–15 punktów, deinstalator ok. 2–3), rozłożone na **4 tygodnie po ok. 20–27% tygodnia**. Kalendarzowo ok. 4 tygodnie pracy z przeglądami autora.
+- Wielkość programu: ok. 15–22 tys. linii Rust + ~1,5 tys. linii instalatora i skryptów + ~6 × 400 linii tłumaczeń.
+- **Wariant oszczędny (zalecany, opisany w §10):** łącznie ok. **60–90% jednego tygodniowego limitu Max 20x** (w tym ok. 2–3 punkty na deinstalator), rozłożone na **3–4 tygodnie po ok. 20–27% tygodnia**. Kalendarzowo 3–4 tygodnie pracy z przeglądami autora.
 - Wariant „wszystko Opus Max w głównej sesji, bez delegowania”: szacunkowo 2–3× więcej, czyli ponad 1,5–2,5 tygodniowego limitu.
-- Najdroższe fazy: 1 (silnik audio i wideo) i 5 (aktualizacje). Razem ok. 45% całości.
+- Najdroższe fazy: 1 (silnik audio) i 5 (aktualizacje). Razem ok. 40% całości.
 
-Jeśli po Fazie 1 zużycie przekroczy 25% tygodnia, przesuń zadania `medium` Opus na Sonnet 5.5.
+Od 9.12.2026 wszystkie zadania wykonuje Opus 5.5, więc powyższy szacunek wzrośnie; skalibruj go przez `/usage` po Fazie 3. Jeśli zużycie przekroczy 25% tygodnia, obniż effort o jeden poziom w zadaniach `high`/`xhigh`, nie niżej niż medium (model zostaje Opus 5.5).
 
 ## 10. Strategia oszczędzania limitu
 
 1. Główna sesja deleguje i przegląda, nie pisze kodu. Effort Max zostaje tam tylko na decyzje.
 2. Subagenci dostają wąskie zadanie: pliki do zmiany, interfejs, kryteria akceptacji, polecenie testu. Nie czytają całego repo.
-3. Zadania mechaniczne (szkielet, motywy, tłumaczenia, skrypty) idą na Sonnet 5.5 z effort low.
+3. Zadania mechaniczne (szkielet, motywy, tłumaczenia, skrypty) idą na Opus 5.5 z effort medium (najniższy używany poziom).
 4. `/clear` między fazami. Postęp zapisywany w `PROGRESS.md` (checklista faz), więc nowa sesja startuje od tego pliku, a nie od historii rozmowy.
 5. Testy uruchamiane selektywnie (`cargo test -p <crate> <nazwa>`), pełne testy tylko na koniec fazy.
 6. Bez równoległych „rojów” agentów. Maksymalnie 2 subagentów naraz i tylko na niezależnych crate'ach.
@@ -416,9 +457,10 @@ Jeśli po Fazie 1 zużycie przekroczy 25% tygodnia, przesuń zadania `medium` Op
 # TeacherPlay — zasady pracy
 
 - Źródło prawdy: PLAN.md. Postęp: PROGRESS.md (aktualizuj po każdym zadaniu).
+- Wszystko, co instalujesz lub pobierasz dla projektu (toolchain, crate'y, narzędzia, build, pliki tymczasowe, pobrane pliki), trafia na dysk D według PLAN.md §3.6. Nigdy nie instaluj niczego na C bez zgody autora. Przed pobraniem lub instalacją sprawdź `scripts/check-dev-env.ps1`.
 - Rust stable, Windows 10/11 x64. Licencja GPL-3.0-or-later. Każda nowa zależność musi przejść `cargo deny check licenses`.
 - Główna sesja: planuje, deleguje, przegląda diff, integruje. Nie pisze dużych fragmentów kodu sama.
-- Delegowanie: ZAWSZE przez subagentów z .claude/agents. Przy każdym wywołaniu Agent ustaw parametr `effort` zgodnie z tabelą w PLAN.md §8 (low/medium/high/xhigh), niezależnie od effort Max głównej sesji. Gdy zadania nie ma w tabeli, dobierz effort według legendy w §8 i dopisz je do tabeli.
+- Delegowanie: ZAWSZE przez subagentów z .claude/agents. Przy każdym wywołaniu Agent ustaw parametr `effort` zgodnie z tabelą w PLAN.md §8 (medium/high/xhigh; najniższy używany to medium), niezależnie od effort Max głównej sesji. Gdy zadania nie ma w tabeli, dobierz effort według legendy w §8 i dopisz je do tabeli.
 - Maksymalnie 2 subagentów jednocześnie, tylko na rozłącznych crate'ach.
 - Przy każdym zadaniu podawaj subagentowi: pliki, interfejsy, kryteria akceptacji, komendę testu.
 - Testy selektywne podczas pracy, pełne `cargo test --workspace` na koniec fazy.
@@ -437,8 +479,8 @@ Jeśli po Fazie 1 zużycie przekroczy 25% tygodnia, przesuń zadania `medium` Op
 ---
 name: scaffolder
 description: Szkielety crate'ów, konfiguracja, CI, pliki boilerplate.
-model: sonnet
-effort: low
+model: opus
+effort: medium
 ---
 Twórz minimalne, kompilujące się szkielety. Bez logiki biznesowej. Zakończ `cargo check --workspace`.
 ```
@@ -470,7 +512,7 @@ Wątek audio bez alokacji i blokad (ring buffer, komunikaty przez kanał lock-fr
 ---
 name: ui-dev
 description: Widoki egui, widgety, układy, motywy, skróty.
-model: sonnet
+model: opus
 effort: medium
 ---
 UI tylko w tp-app. Teksty przez klucze Fluent. Kolory tylko z motywu. Odświeżaj UI tylko przy zmianach.
@@ -492,8 +534,8 @@ Priorytet: dane użytkownika i skrót na pulpicie nigdy nie mogą zostać usuni�
 ---
 name: translator
 description: Tłumaczenia plików .ftl i komunikatów instalatora na ES, IT, FR, DE (i EN z PL).
-model: sonnet
-effort: low
+model: opus
+effort: medium
 ---
 Zachowaj klucze, zmienne i formy liczby mnogiej Fluent. Ton prosty, dla nauczycieli. Krótkie etykiety przycisków.
 ```
@@ -503,7 +545,7 @@ Zachowaj klucze, zmienne i formy liczby mnogiej Fluent. Ton prosty, dla nauczyci
 ---
 name: designer
 description: Grafiki programu (logo, ikona, ikony przycisków, grafiki instalatora, baner) przez konektor Canva.
-model: sonnet
+model: opus
 effort: medium
 ---
 Używaj wyłącznie narzędzi Canva (mcp__Canva__*). Gdy ich brak, zatrzymaj się i zgłoś to. Bez płatnych elementów i szablonów stockowych Canva. Ikony jednobarwne SVG, siatka 24 px, czytelne w 16 px. Zapisz link do każdego projektu w assets/canva-sources.md.
@@ -538,7 +580,7 @@ Raportuj tylko konkretne błędy ze scenariuszem awarii. Nie przepisuj kodu.
 
 ## 12. Kryteria akceptacji v1.0 (skrót)
 
-- Wszystkie 7 formatów się otwierają, WMA i MP4 również. MP4 działa w obu trybach; w trybie z obrazem obraz zgadza się z dźwiękiem (różnica ≤ 1 klatka) przy każdym tempie i po każdym przeskoku.
+- Wszystkie 6 formatów dźwiękowych się otwierają, WMA również. Plik wideo jest odrzucany z czytelnym komunikatem.
 - Pauzy wykryte zgodnie z suwakiem; zmiana progu przelicza segmentację < 100 ms dla 60-minutowego pliku.
 - Edycja długości pauzy, „×”, „Pomiń pauzę” i „Pomiń ścieżkę” działają w trakcie odtwarzania przy każdym tempie 0,25–2,0×.
 - Auto-podział cofany jednym Ctrl+Z albo przyciskiem ↶.
