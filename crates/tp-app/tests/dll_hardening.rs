@@ -6,8 +6,9 @@
 //! cargo test -p tp-app --release --test dll_hardening -- --ignored --nocapture
 //! ```
 //!
-//! Drugi test (`wgpu_dx12_tylko_z_system32`, Faza 9): renderer wgpu na DirectX 12 z
-//! ustawieniami programu – urządzenie i potok z shaderem (kompilacja FXC) bez żadnej
+//! Testy wgpu (`wgpu_dx12_tylko_z_system32`, Faza 9, i `wgpu_warp_tylko_z_system32`, W1):
+//! renderer wgpu na DirectX 12 z ustawieniami i wyborem karty programu – karta sprzętowa
+//! albo WARP (ostatnia próba), urządzenie i potok z shaderem (kompilacja FXC) bez żadnej
 //! biblioteki spoza System32 i bez `dxcompiler.dll`.
 //!
 //! Okno OpenGL (glow, zapas) sprawdza się, uruchamiając sam program (PROGRESS.md, Faza 6).
@@ -58,27 +59,49 @@ fn dzwiek_i_media_foundation_po_ograniczeniu_dll() {
     p.pause();
 }
 
-/// wgpu po `harden_dll_search()` z ustawieniami programu (`tp_app::renderer`): urządzenie
-/// DirectX 12, potok renderowania z shaderem WGSL (HLSL kompilowany przez FXC), potem
-/// kontrola bibliotek procesu – wszystkie z System32 (sterownik karty z DriverStore też tam
-/// leży), `d3dcompiler_47.dll` załadowany, `dxcompiler.dll`/`dxil.dll` nie.
+/// wgpu po `harden_dll_search()` z ustawieniami programu (`tp_app::renderer`): karta
+/// sprzętowa wybrana tak jak w oknie (bez WARP), urządzenie DirectX 12, potok renderowania
+/// z shaderem WGSL (HLSL kompilowany przez FXC), potem kontrola bibliotek procesu –
+/// wszystkie z System32 (sterownik karty z DriverStore też tam leży), `d3dcompiler_47.dll`
+/// załadowany, `dxcompiler.dll`/`dxil.dll` nie.
 #[cfg(windows)]
 #[test]
 #[ignore = "wymaga karty z DirectX 12"]
 fn wgpu_dx12_tylko_z_system32() {
+    let info = wgpu_dx12_check(tp_app::renderer::AdapterPolicy::Hardware);
+    assert_ne!(info.device_type, eframe::wgpu::DeviceType::Cpu, "{info:?}");
+}
+
+/// Ostatnia próba renderera (W1): DirectX 12 na procesorze (WARP, `d3d10warp.dll`) po
+/// `harden_dll_search()` – też tylko z System32 i z FXC.
+#[cfg(windows)]
+#[test]
+#[ignore = "wymaga Windows z WARP (Windows 10/11)"]
+fn wgpu_warp_tylko_z_system32() {
+    let info = wgpu_dx12_check(tp_app::renderer::AdapterPolicy::Software);
+    assert_eq!(info.device_type, eframe::wgpu::DeviceType::Cpu, "{info:?}");
+    assert!(
+        module_path("d3d10warp.dll").is_some(),
+        "WARP nie załadowany"
+    );
+}
+
+/// Karta wybrana przez program dla `policy`, urządzenie, potok z shaderem i kontrola
+/// bibliotek procesu (zob. [`wgpu_dx12_tylko_z_system32`]).
+#[cfg(windows)]
+fn wgpu_dx12_check(policy: tp_app::renderer::AdapterPolicy) -> eframe::wgpu::AdapterInfo {
     use eframe::wgpu;
     use std::path::{Path, PathBuf};
 
     assert!(tp_launcher::client::harden_dll_search());
     let instance = wgpu::Instance::new(tp_app::renderer::instance_descriptor());
-    let adapter = block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-        power_preference: wgpu::PowerPreference::LowPower,
-        compatible_surface: None,
-        force_fallback_adapter: false,
-        apply_limit_buckets: false,
-    }))
-    .expect("karta DirectX 12");
-    eprintln!("karta: {:?}", adapter.get_info());
+    let adapters = block_on(instance.enumerate_adapters(wgpu::Backends::DX12));
+    for a in &adapters {
+        eprintln!("dostępna karta: {:?}", a.get_info());
+    }
+    let adapter = tp_app::renderer::select(&adapters, policy).expect("karta DirectX 12");
+    let info = adapter.get_info();
+    eprintln!("wybrana ({policy:?}): {info:?}");
     let (device, _queue) = block_on(adapter.request_device(&wgpu::DeviceDescriptor {
         memory_hints: wgpu::MemoryHints::MemoryUsage,
         required_limits: wgpu::Limits {
@@ -137,6 +160,7 @@ fn wgpu_dx12_tylko_z_system32() {
             "biblioteka spoza System32: {m:?}"
         );
     }
+    info
 }
 
 /// Prosty `block_on`: futures wgpu na DirectX 12 kończą się od razu.

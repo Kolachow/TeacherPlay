@@ -343,8 +343,14 @@ pub fn install(ctx: &egui::Context) -> Vec<String> {
     setup.log
 }
 
+/// Rozmiar `logs\app.log`, po którym zaczyna się nowy plik (stary zostaje jako
+/// `app.old.log`): renderer jest zapisywany przy każdym starcie (W1), więc log nie może
+/// rosnąć bez końca.
+pub const LOG_MAX_BYTES: u64 = 1024 * 1024;
+
 /// Dopisuje wpisy do `logs\app.log` (z datą UTC w sekundach od epoki) i na stderr.
-/// Błędy zapisu są pomijane – log nie może zatrzymać startu.
+/// Błędy zapisu są pomijane – log nie może zatrzymać startu. Ponad [`LOG_MAX_BYTES`]
+/// poprzedni log przechodzi do `app.old.log` (jeden poprzedni plik).
 pub fn write_log(logs_dir: Option<&Path>, lines: &[String]) {
     use std::io::Write;
     if lines.is_empty() {
@@ -359,10 +365,14 @@ pub fn write_log(logs_dir: Option<&Path>, lines: &[String]) {
     }
     let Some(dir) = logs_dir else { return };
     let _ = std::fs::create_dir_all(dir);
+    let path = dir.join("app.log");
+    if std::fs::metadata(&path).is_ok_and(|m| m.len() >= LOG_MAX_BYTES) {
+        let _ = std::fs::rename(&path, dir.join("app.old.log"));
+    }
     if let Ok(mut f) = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
-        .open(dir.join("app.log"))
+        .open(&path)
     {
         for line in lines {
             let _ = writeln!(f, "[{stamp}] {line}");
@@ -430,5 +440,30 @@ mod tests {
         let text = std::fs::read_to_string(logs.join("app.log")).unwrap();
         assert_eq!(text.lines().count(), 2);
         assert!(text.contains("pierwszy") && text.contains("drugi"));
+    }
+
+    /// Log nie rośnie bez końca: po [`LOG_MAX_BYTES`] nowy plik, poprzedni jako
+    /// `app.old.log` (jeden).
+    #[test]
+    fn duzy_log_przechodzi_do_app_old_log() {
+        let dir = tempfile::tempdir().unwrap();
+        let logs = dir.path().join("logs");
+        std::fs::create_dir_all(&logs).unwrap();
+        std::fs::write(logs.join("app.log"), vec![b'x'; LOG_MAX_BYTES as usize]).unwrap();
+        std::fs::write(logs.join("app.old.log"), "najstarszy").unwrap();
+        write_log(Some(&logs), &["nowy".into()]);
+        let text = std::fs::read_to_string(logs.join("app.log")).unwrap();
+        assert_eq!(text.lines().count(), 1);
+        assert!(text.contains("nowy"));
+        let old = std::fs::metadata(logs.join("app.old.log")).unwrap();
+        assert_eq!(old.len(), LOG_MAX_BYTES);
+        write_log(Some(&logs), &["drugi".into()]);
+        assert_eq!(
+            std::fs::read_to_string(logs.join("app.log"))
+                .unwrap()
+                .lines()
+                .count(),
+            2
+        );
     }
 }

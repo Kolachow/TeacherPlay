@@ -2163,6 +2163,10 @@ impl eframe::App for TeacherPlayApp {
             self.owner_hwnd = window_hwnd(frame);
         }
         self.restore_window(&ctx);
+        // Czas dymków płynie tylko przy widocznym oknie (D4): raport z długiego importu przy
+        // zminimalizowanym oknie czeka na powrót okna.
+        let minimized = ctx.input(|i| i.viewport().minimized.unwrap_or(false));
+        self.toasts.set_window_visible(!minimized, Instant::now());
         self.follow_system_theme();
         self.poll_loading();
         self.poll_job();

@@ -41,13 +41,53 @@ const EDIT_WIDTH: f32 = 64.0;
 const MIN_BAND: f32 = 24.0;
 /// Krok zmiany przerwy kółkiem myszy i strzałkami (0,1 s).
 pub const GAP_STEP_MS: u32 = 100;
-/// Najdłuższa przerwa wpisywana w linii (30 s; limit bazy jest wyższy).
+/// Najdłuższa przerwa ustawiana w linii (30 s; limit bazy jest wyższy).
 pub const GAP_EDIT_MAX_MS: u32 = 30_000;
+/// Przesunięcie kółka (punkty egui) na jeden krok przerwy przy płynnym przewijaniu
+/// (touchpad): tyle, ile jeden ząbek kółka (`InputOptions::line_scroll_speed`).
+const WHEEL_POINTS_PER_STEP: f32 = 40.0;
 
-/// Przerwa po `steps` krokach [`GAP_STEP_MS`] (ujemne – krócej), w zakresie 0–30 s.
+/// Przerwa po `steps` krokach [`GAP_STEP_MS`] (ujemne – krócej), liczona od bieżącej
+/// wartości `ms` (D1 z `docs/review-faza9b.md`). Pole ogranicza tylko zmiany użytkownika:
+/// krok w górę nie wychodzi ponad 30 s ([`GAP_EDIT_MAX_MS`]), a przerwa już dłuższa
+/// (z zaznaczonej pauzy, importu, starszych danych) zostaje bez zmian – w górę nic się nie
+/// dzieje, w dół skraca się o krok od bieżącej wartości (45 s → 44,9 s), nigdy skokiem do
+/// 30 s ani do 0.
 pub fn step_gap(ms: u32, steps: i32) -> u32 {
     let delta = i64::from(steps) * i64::from(GAP_STEP_MS);
-    (i64::from(ms) + delta).clamp(0, i64::from(GAP_EDIT_MAX_MS)) as u32
+    let top = i64::from(ms.max(GAP_EDIT_MAX_MS));
+    (i64::from(ms) + delta).clamp(0, top) as u32
+}
+
+/// Kroki przerwy z ruchu kółka w tej klatce: ząbek kółka (`Line`, `Page`) to jeden krok
+/// w swoją stronę; płynne przewijanie (`Point`, touchpad) zbiera się w `acc` do
+/// [`WHEEL_POINTS_PER_STEP`], żeby jeden gest nie dawał kroku (i kroku Ctrl+Z) w każdej
+/// klatce. Zwraca liczbę kroków (dodatnia – dłużej).
+pub fn wheel_steps(events: &[egui::Event], acc: &mut f32) -> i32 {
+    let mut steps = 0;
+    for e in events {
+        let egui::Event::MouseWheel { unit, delta, .. } = e else {
+            continue;
+        };
+        let d = delta.y + delta.x;
+        match unit {
+            egui::MouseWheelUnit::Point => {
+                *acc += d;
+                while acc.abs() >= WHEEL_POINTS_PER_STEP {
+                    let sign = acc.signum();
+                    steps += sign as i32;
+                    *acc -= sign * WHEEL_POINTS_PER_STEP;
+                }
+            }
+            egui::MouseWheelUnit::Line | egui::MouseWheelUnit::Page => {
+                if d != 0.0 {
+                    steps += d.signum() as i32;
+                    *acc = 0.0;
+                }
+            }
+        }
+    }
+    steps
 }
 
 /// Wpisana długość przerwy (jak długość pauzy: „1,5”, „1.5 s”, „0:02”); `None`, gdy
@@ -122,6 +162,8 @@ pub struct LineState {
     gap_editor: Option<GapEditor>,
     menu: Option<DetailItemId>,
     caches: HashMap<DetailItemId, Option<ColumnCache>>,
+    /// Niepełny krok kółka nad przerwą (płynne przewijanie, [`wheel_steps`]).
+    wheel_acc: f32,
 }
 
 impl LineState {
@@ -352,23 +394,20 @@ impl DetailLineView<'_> {
             .filter(|p| cap_h > 0.0 && gap_row.contains(*p))
             .and_then(|p| gap_at(slots, rel(p.x)))
             .filter(|_| state.drag.is_none() && !carrying);
+        if hovered_gap.is_none() {
+            state.wheel_acc = 0.0;
+        }
         if let Some(i) = hovered_gap {
             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
             // Ząbki kółka w tej klatce (zdarzenia, nie wygładzone przewijanie); kółko zmienia
-            // przerwę zamiast przewijać linię.
-            let wheel: f32 = ui.input_mut(|i| {
+            // przerwę zamiast przewijać linię. Jeden krok na klatkę (jeden krok Ctrl+Z).
+            let wheel = ui.input_mut(|i| {
                 i.smooth_scroll_delta = egui::Vec2::ZERO;
-                i.events
-                    .iter()
-                    .map(|e| match e {
-                        egui::Event::MouseWheel { delta, .. } => delta.y + delta.x,
-                        _ => 0.0,
-                    })
-                    .sum()
+                wheel_steps(&i.events, &mut state.wheel_acc)
             });
-            if wheel != 0.0 {
+            if wheel != 0 {
                 let part = &self.parts[i];
-                let ms = step_gap(part.gap_ms, if wheel > 0.0 { 1 } else { -1 });
+                let ms = step_gap(part.gap_ms, wheel.signum());
                 if ms != part.gap_ms {
                     events.push(LineEvent::SetGap { id: part.id, ms });
                     if let Some(ed) = state.gap_editor.as_mut().filter(|e| e.id == part.id) {
@@ -667,7 +706,11 @@ impl DetailLineView<'_> {
         // Strzałki ↑/↓ w polu: ±0,1 s od razu (jeden krok Ctrl+Z na naciśnięcie).
         let (up, down) = ui.input(|i| (i.key_pressed(Key::ArrowUp), i.key_pressed(Key::ArrowDown)));
         if (up || down) && out.response.has_focus() {
+            // Od wpisanej wartości, jeśli poprawna (do 30 s); inaczej od bieżącej przerwy
+            // części – także dłuższej niż 30 s, której strzałka nie psuje (D1).
+            let current = self.parts.iter().find(|p| p.id == ed.id).map(|p| p.gap_ms);
             let base = parse_gap(&ed.text)
+                .or(current)
                 .or_else(|| parse_gap(&ed.initial))
                 .unwrap_or(0);
             let ms = step_gap(base, if up { 1 } else { -1 });
@@ -797,5 +840,133 @@ mod tests {
         assert_eq!(parse_gap("30"), Some(30_000));
         assert_eq!(parse_gap("30,1"), None);
         assert_eq!(parse_gap("abc"), None);
+    }
+
+    /// D1: przerwa dłuższa niż 30 s (zaznaczona pauza, import) – krok w górę jej nie
+    /// zmienia (ani nie skraca do 30 s), krok w dół skraca o 0,1 s od bieżącej wartości.
+    #[test]
+    fn przerwa_ponad_30_s_nie_jest_psuta_krokiem() {
+        assert_eq!(step_gap(45_000, 1), 45_000);
+        assert_eq!(step_gap(45_000, 5), 45_000);
+        assert_eq!(step_gap(45_000, -1), 44_900);
+        assert_eq!(step_gap(30_050, 1), 30_050);
+        assert_eq!(step_gap(30_050, -1), 29_950);
+        assert_eq!(step_gap(600_000, -1), 599_900);
+    }
+
+    fn wheel(unit: egui::MouseWheelUnit, y: f32) -> egui::Event {
+        egui::Event::MouseWheel {
+            unit,
+            delta: vec2(0.0, y),
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Unknown,
+            modifiers: egui::Modifiers::NONE,
+        }
+    }
+
+    /// Ząbek kółka = jeden krok; touchpad (punkty) zbiera ruch do pełnego kroku, więc
+    /// gest w wielu klatkach nie daje kroku w każdej klatce.
+    #[test]
+    fn kolko_i_touchpad_krokami() {
+        use egui::MouseWheelUnit::{Line, Point};
+        let mut acc = 0.0;
+        assert_eq!(wheel_steps(&[wheel(Line, 1.0)], &mut acc), 1);
+        assert_eq!(wheel_steps(&[wheel(Line, -3.0)], &mut acc), -1);
+        assert_eq!(wheel_steps(&[egui::Event::PointerGone], &mut acc), 0);
+        let mut steps = 0;
+        for _ in 0..10 {
+            steps += wheel_steps(&[wheel(Point, 6.0)], &mut acc);
+        }
+        assert_eq!(steps, 1, "60 punktów to jeden krok");
+        assert!((acc - 20.0).abs() < 1e-3, "{acc}");
+        assert_eq!(wheel_steps(&[wheel(Point, -30.0)], &mut acc), 0);
+        assert_eq!(wheel_steps(&[wheel(Point, -40.0)], &mut acc), -1);
+    }
+
+    /// D1 w prawdziwym polu edycji: przerwa 45 s, strzałka ↑ jej nie zmienia (wcześniej
+    /// 0,1 s), strzałka ↓ daje 44,9 s.
+    #[test]
+    fn strzalki_w_polu_przy_przerwie_ponad_30_s() {
+        let theme = crate::theme::Theme::base();
+        let i18n = I18n::new(tp_i18n::Language::Pl);
+        let id = DetailItemId(7);
+        let mut gap_ms = 45_000;
+        let mut state = LineState::new();
+        state.gap_editor = Some(GapEditor {
+            id,
+            text: "45".into(),
+            initial: "45".into(),
+            invalid: false,
+            just_opened: true,
+        });
+        let ctx = egui::Context::default();
+        let frame = |key: Option<Key>, gap_ms: u32, state: &mut LineState| {
+            let mut input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(900.0, 260.0))),
+                ..Default::default()
+            };
+            if let Some(key) = key {
+                input.events.push(egui::Event::Key {
+                    key,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                });
+            }
+            let mut events = Vec::new();
+            let mut out = ctx.run_ui(input, |ui| {
+                let part = |id, gap_ms| LinePart {
+                    id,
+                    caption: "nagranie · część · 2,0 s".into(),
+                    range: FrameRange {
+                        start: 0,
+                        end: 96_000,
+                    },
+                    len_ms: 2_000,
+                    gap_ms,
+                    color: theme.waveform.sound,
+                    missing: false,
+                    note: None,
+                    data: None,
+                };
+                // Przerwa jest widoczna (i edytowalna) między częściami.
+                let parts = [part(id, gap_ms), part(DetailItemId(8), 0)];
+                events = DetailLineView {
+                    parts: &parts,
+                    title: "Linia".into(),
+                    start: None,
+                    cursor: None,
+                    focused: true,
+                    can_save: false,
+                    colors: &theme.waveform,
+                    metrics: theme.metrics,
+                    i18n: &i18n,
+                }
+                .show(ui, state);
+            });
+            out.textures_delta.clear();
+            events
+        };
+        assert!(frame(None, gap_ms, &mut state).is_empty());
+        assert!(frame(None, gap_ms, &mut state).is_empty());
+        let ev = frame(Some(Key::ArrowUp), gap_ms, &mut state);
+        assert!(
+            !ev.iter().any(|e| matches!(e, LineEvent::SetGap { .. })),
+            "↑ zmienił przerwę 45 s: {ev:?}"
+        );
+        let ed = state.gap_editor.as_ref().expect("pole otwarte");
+        assert_eq!(parse_duration_input(&ed.text).ok(), Some(45_000));
+        let ev = frame(Some(Key::ArrowDown), gap_ms, &mut state);
+        assert!(
+            ev.contains(&LineEvent::SetGap { id, ms: 44_900 }),
+            "↓: {ev:?}"
+        );
+        gap_ms = 44_900;
+        let ev = frame(Some(Key::ArrowUp), gap_ms, &mut state);
+        assert!(
+            !ev.iter().any(|e| matches!(e, LineEvent::SetGap { .. })),
+            "↑ zmienił przerwę 44,9 s: {ev:?}"
+        );
     }
 }

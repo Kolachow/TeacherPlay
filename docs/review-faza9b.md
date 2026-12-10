@@ -75,6 +75,26 @@ Wagi (jak w `review-faza9.md`):
   Test: jednostkowy dla selektora (lista z samą kartą `Cpu` → błąd, z `IntegratedGpu` + `Cpu`
   → zintegrowana) i ręczny w `dll_hardening` z `force_fallback_adapter: true` (WARP po
   `harden_dll_search` – też tylko System32) z pomiarem CPU.
+- **Poprawione (`ui-dev`, 11.12.2026):** kolejność prób `tp_app::renderer::ATTEMPTS`:
+  wgpu DX12 tylko na karcie sprzętowej (`native_adapter_selector` z czystą funkcją
+  `choose_adapter`: karty zgodne z oknem, zintegrowana przed osobną, WARP odrzucony – typ `Cpu`
+  albo identyfikator 0x1414/0x008C), potem glow, a wgpu z WARP dopiero, gdy glow też zwróci
+  błąd. Wszystko w jednym procesie przed potwierdzeniem startu (launcher widzi jeden zwykły
+  start). `logs\app.log` przy każdym starcie: `renderer: …; adapter: <nazwa> (<typ>, vendor,
+  device, driver)`, przy zapasie `renderer <próba> failed: <błąd>; fallback: <następna>`; log
+  ponad 1 MiB przechodzi do `app.old.log`. Testy: `renderer::tests` (m.in.
+  `sam_warp_to_blad_proby_sprzetowej`, `wybor_karty_sprzetowej`, `kolejnosc_prob`,
+  `karta_bez_powierzchni_odpada`), `fonts::tests::duzy_log_przechodzi_do_app_old_log`,
+  `dll_hardening -- --ignored` (`wgpu_dx12_tylko_z_system32` – karta wybrana jak w oknie,
+  `wgpu_warp_tylko_z_system32` – WARP po `harden_dll_search` też tylko z System32 i FXC).
+  Ręcznie (okno z `TEACHERPLAY_DATA_DIR` w `D:\DevCache\temp`, wymuszenia tymczasowe, usunięte):
+  zwykły start – Intel Arc, `IntegratedGpu`, DX12; wymuszony błąd karty – glow na Intel Arc
+  (OpenGL 3.3); błąd karty + OpenGL programowy (GDI Generic 1.1, jak VM bez GPU) – glow
+  zwraca błąd „requires opengl 2.0+”, start na WARP; za każdym razem te same okna procesu co
+  zwykle, kod wyjścia 0. Uwaga: błąd glow z paniką w eframe (np. brak formatu pikseli) przy
+  `panic = "abort"` kończy proces bez próby WARP – launcher liczy to wtedy jak awarię (jak
+  przed poprawką); gdy zawiodą wszystkie trzy próby, kod wyjścia ≠ 0 i zwykły crash-fallback
+  (powrót do poprzedniej wersji może pomóc, gdyby winna była nowa wersja).
 
 ---
 
@@ -102,6 +122,15 @@ Wagi (jak w `review-faza9.md`):
   wartości powyżej granicy przy kroku w górę i liczy od bieżącej przerwy, a nie od 0). Kroki
   kółka sumować w `MouseWheelUnit::Point` do pełnego ząbka. Test: `step_gap(45_000, ±1)`,
   strzałka w polu z wartością > 30 s.
+- **Poprawione (`ui-dev`, 11.12.2026):** reguła „pole ogranicza tylko zmiany użytkownika”:
+  krok (kółko, strzałka) liczy się od bieżącej przerwy; w górę nie wychodzi ponad 30 s, a
+  przerwa już dłuższa zostaje bez zmian (↑ nic nie robi), w dół skraca się o 0,1 s (45 → 44,9 s);
+  wpisać można 0–30 s, niezmieniony tekst („45”) niczego nie zmienia. Strzałka w polu z
+  tekstem spoza zakresu liczy od bieżącej przerwy części, nie od 0. Kółko w punktach
+  (touchpad) zbiera ruch do pełnego kroku (40 pt), więc jeden gest nie daje kroku Ctrl+Z w
+  każdej klatce. Testy `detail::line::tests::przerwa_ponad_30_s_nie_jest_psuta_krokiem`,
+  `strzalki_w_polu_przy_przerwie_ponad_30_s` (prawdziwe pole edycji, ↑/↓),
+  `kolko_i_touchpad_krokami`.
 
 ### D2. „Zapisz jako…” – kopia kilkoma komendami: po przerwaniu procesu zostaje niepełna playlista z historią, a części bez nagrania w bibliotece nie trafiają do kopii
 
@@ -144,6 +173,13 @@ Wagi (jak w `review-faza9.md`):
   w `rt.rs` jest tylko `Instant::now()` i dwa zapisy atomowe.
 - **Propozycja:** jeden odczyt `pos` w `status()` i z niego zarówno pozycja (`map_position`),
   jak i `position_ns(pos)`, np. `fn position_with_time(&self) -> (u64, Option<Instant>)`.
+- **Poprawione:** seqlock na atomikach w `rt.rs` (`Shared::publish_position` w callbacku:
+  licznik `pos_seq` nieparzysty → `pos` + `pos_ns` → parzysty; `Shared::position_stamped` ponawia
+  odczyt po stronie UI), a `Player::status()` bierze pozycję i znacznik z jednego odczytu
+  (`position_pair`). API dla `tp-app` bez zmian. Test
+  `engine::rt::tests::pozycja_i_znacznik_zawsze_z_jednego_zapisu` (pisarz i czytelnik w dwóch
+  wątkach; z wyłączonym sprawdzeniem licznika test pada) oraz `callback_bez_alokacji` i
+  `watek_audio_bez_alokacji` (0 alokacji).
 
 ### D4. Raport importu/eksportu w dymku znika po 5 s także przy zminimalizowanym oknie
 
@@ -156,6 +192,11 @@ Wagi (jak w `review-faza9.md`):
   i błędy importu zostają na pasku, więc giną tylko informacje.
 - **Propozycja:** liczyć `shown` od pierwszej klatki, w której okno jest widoczne i ma fokus
   (`viewport().minimized`/`focused`), albo zatrzymywać zegar dymków przy zminimalizowanym oknie.
+- **Poprawione (`ui-dev`, 11.12.2026):** zegar dymków stoi, gdy okno jest zminimalizowane
+  (`Toasts::set_window_visible` co klatkę z `viewport().minimized`): dymek widoczny przed
+  minimalizacją dostaje resztę swoich 5 s po powrocie okna, a raport, który przyszedł w tle,
+  pełne 5 s od powrotu; w tle bez zaplanowanych klatek. Fokus nie jest wymagany (okno widoczne
+  obok innego programu liczy czas). Test `toast::tests::czas_plynie_tylko_przy_widocznym_oknie`.
 
 ### D5. Rozmiar `teacherplay-app.exe`: zapas 507 KiB do 15 MiB, a PLAN §3.5 mówi „15 MB”
 
@@ -175,6 +216,21 @@ Wagi (jak w `review-faza9.md`):
   dać `opt-level = "s"` kolejnym crate'om wgpu (`egui-wgpu`, `gpu-allocator`). Każde takie
   cięcie trzeba sprawdzić pomiarem CPU. Wejścia WGSL w `naga` nie da się wyłączyć, bo
   egui-wgpu podaje shader w WGSL.
+- **Poprawione (`ui-dev`, 11.12.2026):** `teacherplay-app.exe` release 15 213 056 B (HEAD
+  `44f5a2f`) → **13 865 984 B** (13,22 MiB, poniżej 15 000 000 B i 15 MiB; zapas 1,13 MB).
+  Sposób: `opt-level = "s"` w `Cargo.toml` dla 31 crate'ów działających przy starcie, zapisie,
+  imporcie lub aktualizacji (SQLite, zip/deflate/zopfli, SHA-256, Fluent, SVG/PNG, tagi
+  nagrań, `tp-store`, `tp-update`, `tp-launcher`, `tp-i18n`); silnik dźwięku, time-stretch,
+  dekodery, `tp-app`, egui/epaint, `egui-wgpu` i winit bez zmian (próba z nimi dawała tylko
+  60 KB więcej oszczędności). `lto`, `codegen-units = 1`, `strip`, `panic` już były zgodne z
+  §3.5. Bez zmian zależności (`Cargo.lock`, licencje bez zmian). Pomiar
+  (`scripts\perf-budgets.ps1 -NoBuild`): CPU silnika 0,25–2,0× ≤ 0,07%, opóźnienia przewijania
+  ≤ 10,4 ms, przeskok + bufor karty 43 ms, CPU programu w odtwarzaniu 0,67%, w bezczynności
+  0,007%, launcher 817 152 B; `frame_budget` (release): najdłuższa klatka 5,0 ms. Otwarte dla
+  autora: (1) jednostka w PLAN §3.5 („15 MB” vs 15 MiB w skryptach) – teraz spełnione w obu;
+  (2) dalsze ~ kilkaset KB dałoby wyłączenie zopfli (`zip` z `deflate-flate2-zlib-rs` zamiast
+  `deflate` w `tp-store` i `tp-update` – poza zakresem tej poprawki); (3) zduplikowane
+  `miniz_oxide` 0.8/0.9 (png vs flate2) i `hashbrown` – z zależności, bez wpływu z naszej strony.
 
 ---
 

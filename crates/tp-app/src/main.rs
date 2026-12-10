@@ -39,21 +39,38 @@ fn main() -> eframe::Result<()> {
     }
     let initial_file = std::env::args_os().nth(1).map(std::path::PathBuf::from);
     // Renderer wgpu na DirectX 12 (§13, uwaga 8: glow/WGL przywieszał się przy zmianie
-    // rozmiaru okna na sterowniku Intel Arc). Gdy DirectX 12 nie działa (stara karta,
-    // maszyna wirtualna bez GPU, Piaskownica, pulpit zdalny), drugi raz z glow (OpenGL).
-    // eframe sam tego nie robi; pętla zdarzeń winit jest wspólna dla obu prób
-    // (`run_and_return`), a okno nieudanej próby jest jeszcze niewidoczne i znika z nią.
+    // rozmiaru okna na sterowniku Intel Arc), tylko na karcie sprzętowej. Gdy karta nie ma
+    // DirectX 12 (stara karta, maszyna wirtualna, pulpit zdalny) – glow (OpenGL na karcie),
+    // a DirectX 12 na procesorze (WARP) dopiero, gdy i glow nie ruszy (W1,
+    // `tp_app::renderer::ATTEMPTS`). eframe sam tego nie robi; pętla zdarzeń winit jest
+    // wspólna dla wszystkich prób (`run_and_return`), a okno nieudanej próby jest jeszcze
+    // niewidoczne i znika z nią – bez nowych procesów. Wszystko w tym samym procesie przed
+    // potwierdzeniem startu, więc launcher widzi jeden zwykły start (PLAN.md §4.3).
     let created = std::rc::Rc::new(std::cell::Cell::new(false));
-    let mut result = run_window(
-        eframe::Renderer::Wgpu,
-        launcher.clone(),
-        initial_file.clone(),
-        &created,
-    );
-    if let Err(e) = &result {
-        if !created.get() {
-            tp_app::fonts::write_log(logs.as_deref(), &[format!("renderer wgpu: {e}; glow")]);
-            result = run_window(eframe::Renderer::Glow, launcher, initial_file, &created);
+    let attempts = tp_app::renderer::ATTEMPTS;
+    let mut result = Ok(());
+    for (n, attempt) in attempts.into_iter().enumerate() {
+        result = run_window(
+            attempt,
+            launcher.clone(),
+            initial_file.clone(),
+            logs.clone(),
+            &created,
+        );
+        let Err(e) = &result else { break };
+        // Błąd po powstaniu programu nie jest sprawą renderera – bez kolejnej próby.
+        if created.get() {
+            break;
+        }
+        if let Some(next) = attempts.get(n + 1) {
+            tp_app::fonts::write_log(
+                logs.as_deref(),
+                &[format!(
+                    "renderer {} failed: {e}; fallback: {}",
+                    attempt.label(),
+                    next.label()
+                )],
+            );
         }
     }
     if let Err(e) = &result {
@@ -62,30 +79,40 @@ fn main() -> eframe::Result<()> {
     result
 }
 
-/// Jedno okno programu z podanym rendererem. `created` = program już powstał (błąd po
-/// tym momencie nie jest powodem do drugiej próby z innym rendererem).
+/// Jedno okno programu w próbie `attempt`. `created` = program już powstał (błąd po
+/// tym momencie nie jest powodem do kolejnej próby z innym rendererem). Użyty renderer
+/// i karta trafiają do `logs\app.log` przy każdym starcie.
 fn run_window(
-    renderer: eframe::Renderer,
+    attempt: tp_app::renderer::Attempt,
     launcher: Option<std::path::PathBuf>,
     initial_file: Option<std::path::PathBuf>,
+    logs: Option<std::path::PathBuf>,
     created: &std::rc::Rc<std::cell::Cell<bool>>,
 ) -> eframe::Result<()> {
-    let options = eframe::NativeOptions {
+    let mut options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("TeacherPlay")
             .with_inner_size([1100.0, 700.0])
             .with_min_inner_size(tp_app::layout_view::MIN_WINDOW)
             .with_icon(app_icon()),
-        renderer,
-        wgpu_options: tp_app::renderer::wgpu_options(),
+        renderer: attempt.renderer(),
         ..Default::default()
     };
+    if let Some(policy) = attempt.policy() {
+        options.wgpu_options = tp_app::renderer::wgpu_options(policy);
+    }
     let created = created.clone();
     eframe::run_native(
         "TeacherPlay",
         options,
         Box::new(move |cc| {
             created.set(true);
+            let used = match (&cc.wgpu_render_state, &cc.gl) {
+                (Some(rs), _) => tp_app::renderer::describe_wgpu(attempt, &rs.adapter.get_info()),
+                (None, Some(gl)) => tp_app::renderer::describe_glow(gl),
+                (None, None) => format!("renderer: {}", attempt.label()),
+            };
+            tp_app::fonts::write_log(logs.as_deref(), &[used]);
             if let Some(launcher) = &launcher {
                 set_window_relaunch(cc, launcher);
             }
