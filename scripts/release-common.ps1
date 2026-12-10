@@ -368,6 +368,23 @@ function Assert-ProductVersion([string]$Path, [string]$Version) {
     Write-Ok "$(Split-Path $Path -Leaf): ProductVersion $pv"
 }
 
+# Oba exe muszą być aplikacjami okienkowymi (Subsystem w nagłówku PE = 2, GUI). Program
+# konsolowy (3) uruchomiony ze skrótu albo przez launcher otwiera osobne okno konsoli
+# (Faza 9: brak windows_subsystem = "windows").
+function Assert-GuiSubsystem([string]$Path) {
+    $b = [System.IO.File]::ReadAllBytes($Path)
+    $leaf = Split-Path $Path -Leaf
+    if ($b.Length -lt 0x40 -or $b[0] -ne 0x4D -or $b[1] -ne 0x5A) { Stop-Release "${leaf}: to nie jest plik PE" }
+    $pe = [BitConverter]::ToInt32($b, 0x3C)
+    if ($pe -lt 0 -or $pe + 24 + 70 -gt $b.Length -or [BitConverter]::ToUInt32($b, $pe) -ne 0x4550) {
+        Stop-Release "${leaf}: uszkodzony nagłówek PE"
+    }
+    # Subsystem: przesunięcie 68 w nagłówku opcjonalnym (PE32 i PE32+), ten po 4 + 20 bajtach.
+    $sub = [BitConverter]::ToUInt16($b, $pe + 24 + 68)
+    if ($sub -ne 2) { Stop-Release "${leaf}: podsystem PE = $sub, oczekiwano 2 (GUI) - program otwierałby okno konsoli" }
+    Write-Ok "${leaf}: podsystem PE 2 (GUI)"
+}
+
 function Find-Iscc([string]$Iscc) {
     if (-not $Iscc) { $Iscc = $script:DefaultIscc }
     if (-not (Test-Path -LiteralPath $Iscc)) { Stop-Release "brak kompilatora Inno Setup: $Iscc (parametr -Iscc)" }

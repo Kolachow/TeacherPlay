@@ -1,5 +1,10 @@
 //! TeacherPlay: uruchomienie okna. Pierwszy argument (opcjonalny) to plik dźwiękowy do
 //! otwarcia: `cargo run -p tp-app -- "D:\nagrania\lekcja.mp3"`.
+//!
+//! Aplikacja okienkowa (podsystem PE 2), jak launcher: bez tego Windows otwierał przy
+//! każdym starcie ze skrótu osobne okno konsoli (Faza 9). stdout/stderr nikt nie widzi,
+//! więc błędy startu idą do `logs\app.log` i do okna komunikatu ([`report_start_error`]).
+#![cfg_attr(not(test), windows_subsystem = "windows")]
 use eframe::egui;
 use tp_app::app::TeacherPlayApp;
 use tp_launcher::client::StartPlan;
@@ -11,6 +16,8 @@ fn main() -> eframe::Result<()> {
     // §4.1); dla prostoty i jednakowego działania sterowników GPU/audio – zawsze.
     // Importy statyczne ogranicza `/DEPENDENTLOADFLAG:0x800` (build.rs).
     let _ = tp_launcher::client::harden_dll_search();
+    let logs = logs_dir();
+    log_panics(logs.clone());
     // Start z pominięciem launchera (np. przypięcie do paska sprzed poprawki K1):
     // przez launcher (sprawdzenie wersji i podpisu) albo wcale.
     let launch = match StartPlan::detect() {
@@ -39,7 +46,7 @@ fn main() -> eframe::Result<()> {
             .with_icon(app_icon()),
         ..Default::default()
     };
-    eframe::run_native(
+    let result = eframe::run_native(
         "TeacherPlay",
         options,
         Box::new(move |cc| {
@@ -50,13 +57,58 @@ fn main() -> eframe::Result<()> {
             confirm_started();
             Ok(Box::new(app))
         }),
-    )
+    );
+    if let Err(e) = &result {
+        report_start_error(logs.as_deref(), e);
+    }
+    result
+}
+
+/// `logs\` katalogu danych (ten sam wybór co w `TeacherPlayApp::new`).
+fn logs_dir() -> Option<std::path::PathBuf> {
+    std::env::var_os(tp_app::app::DATA_DIR_ENV)
+        .map(tp_store::DataDir::new)
+        .or_else(tp_store::DataDir::default_location)
+        .map(|d| d.logs_dir())
+}
+
+/// Panika trafia także do `logs\app.log`: bez konsoli komunikat ze stderr przepada.
+fn log_panics(logs: Option<std::path::PathBuf>) {
+    let default = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        tp_app::fonts::write_log(logs.as_deref(), &[format!("panic: {info}")]);
+        default(info);
+    }));
+}
+
+/// Okno nie powstało (np. brak obsługi grafiki): wpis w logu, a przy starcie bez
+/// launchera także okno komunikatu. Przy starcie przez launcher okno pokazuje launcher
+/// (`launcher-error-start-failed`), gdy żadna wersja nie potwierdzi startu – bez dwóch
+/// okien z tym samym błędem.
+fn report_start_error(logs: Option<&std::path::Path>, e: &eframe::Error) {
+    tp_app::fonts::write_log(logs, &[format!("start: {e}")]);
+    if tp_launcher::client::LaunchContext::detect().is_some() {
+        return;
+    }
+    let lang = tp_launcher::language::resolve_without_session(&tp_launcher::language::SystemSource);
+    let i18n = tp_i18n::I18n::new(lang.language);
+    tp_launcher::shell::message_box(
+        &i18n.tr("launcher-error-title"),
+        &i18n.tr_args(
+            "launcher-error-start-failed",
+            &[
+                ("version", env!("CARGO_PKG_VERSION").into()),
+                ("detail", e.to_string().into()),
+            ],
+        ),
+    );
 }
 
 /// Uruchamia zaufany launcher z tymi samymi argumentami (bez okna programu). Znacznik
 /// [`tp_launcher::client::ENV_RELAUNCHED`] chroni przed pętlą.
 fn relaunch(launcher: &std::path::Path) {
-    let spawned = std::process::Command::new(launcher)
+    let mut cmd = std::process::Command::new(launcher);
+    let spawned = tp_launcher::shell::without_console(&mut cmd)
         .args(std::env::args_os().skip(1))
         .env(tp_launcher::client::ENV_RELAUNCHED, "1")
         .spawn();

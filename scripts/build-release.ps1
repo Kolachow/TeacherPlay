@@ -121,6 +121,8 @@ try {
     Write-Step 'Wersje i budżety rozmiaru (§3.5)'
     Assert-ProductVersion $app $Version
     Assert-ProductVersion $launcher $Version
+    Assert-GuiSubsystem $app
+    Assert-GuiSubsystem $launcher
     Assert-SizeBudget $app $script:Budget.App 'teacherplay-app.exe'
     Assert-SizeBudget $launcher $script:Budget.Launcher 'TeacherPlay.exe'
 

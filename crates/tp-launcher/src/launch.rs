@@ -131,7 +131,7 @@ impl Spawner for StdSpawner {
         env: &[(OsString, OsString)],
     ) -> io::Result<Self::Child> {
         let mut cmd = Command::new(exe);
-        cmd.args(args);
+        crate::shell::without_console(&mut cmd).args(args);
         for (k, v) in env {
             cmd.env(k, v);
         }

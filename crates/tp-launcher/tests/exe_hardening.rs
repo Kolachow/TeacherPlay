@@ -1,4 +1,4 @@
-//! `TeacherPlay.exe` (Faza 6): statyczny CRT, `/DEPENDENTLOADFLAG:0x800`, zasób wersji.
+//! `TeacherPlay.exe` (Faza 6, 9): statyczny CRT, `/DEPENDENTLOADFLAG:0x800`, podsystem GUI.
 //! Sprawdza plik zbudowany przez cargo dla tego testu (ten sam build.rs i
 //! `.cargo/config.toml` co release).
 

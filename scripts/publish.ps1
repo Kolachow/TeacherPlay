@@ -114,6 +114,8 @@ try {
     }
     Test-Step { Assert-ProductVersion $app $Version }
     Test-Step { Assert-ProductVersion $launcher $Version }
+    Test-Step { Assert-GuiSubsystem $app }
+    Test-Step { Assert-GuiSubsystem $launcher }
     Test-Step { Assert-ProductVersion $setup $Version }
 
     Write-Step 'Archiwum aplikacji'

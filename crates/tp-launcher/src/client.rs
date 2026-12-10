@@ -208,7 +208,7 @@ impl LaunchContext {
     pub fn restart_command(&self, args: &[OsString]) -> Option<Command> {
         let exe = self.launcher_exe.as_ref()?;
         let mut cmd = Command::new(exe);
-        cmd.args(args);
+        crate::shell::without_console(&mut cmd).args(args);
         Some(cmd)
     }
 

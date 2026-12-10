@@ -7,7 +7,12 @@ use std::path::Path;
 pub struct PeInfo {
     pub imports: Vec<String>,
     pub dependent_load_flags: Option<u16>,
+    /// `IMAGE_OPTIONAL_HEADER64.Subsystem`: 2 = okienkowy (GUI), 3 = konsolowy.
+    pub subsystem: u16,
 }
+
+/// `IMAGE_SUBSYSTEM_WINDOWS_GUI`.
+pub const SUBSYSTEM_GUI: u16 = 2;
 
 fn u16_at(b: &[u8], o: usize) -> u16 {
     u16::from_le_bytes(b[o..o + 2].try_into().unwrap())
@@ -81,11 +86,13 @@ pub fn read(path: &Path) -> PeInfo {
     PeInfo {
         imports,
         dependent_load_flags,
+        subsystem: u16_at(&b, opt + 68),
     }
 }
 
-/// Wspólne kryteria dla obu exe: tylko biblioteki systemowe (bez CRT Visual C++)
-/// i `/DEPENDENTLOADFLAG:0x800` (LOAD_LIBRARY_SEARCH_SYSTEM32).
+/// Wspólne kryteria dla obu exe: tylko biblioteki systemowe (bez CRT Visual C++),
+/// `/DEPENDENTLOADFLAG:0x800` (LOAD_LIBRARY_SEARCH_SYSTEM32) i podsystem GUI – program
+/// konsolowy uruchomiony ze skrótu otwiera osobne okno konsoli (Faza 9).
 pub fn assert_hardened(path: &Path) {
     let info = read(path);
     assert!(!info.imports.is_empty());
@@ -105,5 +112,12 @@ pub fn assert_hardened(path: &Path) {
         Some(0x800),
         "{}: brak /DEPENDENTLOADFLAG:0x800",
         path.display()
+    );
+    assert_eq!(
+        info.subsystem,
+        SUBSYSTEM_GUI,
+        "{}: podsystem PE {} zamiast 2 (GUI) – brak windows_subsystem = \"windows\"?",
+        path.display(),
+        info.subsystem
     );
 }

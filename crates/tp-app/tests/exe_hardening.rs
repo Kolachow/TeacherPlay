@@ -1,4 +1,4 @@
-//! `teacherplay-app.exe` (Faza 6): statyczny CRT, `/DEPENDENTLOADFLAG:0x800` i
+//! `teacherplay-app.exe` (Faza 6, 9): statyczny CRT, `/DEPENDENTLOADFLAG:0x800`, podsystem GUI i
 //! `ProductVersion` = wersja workspace, odczytane tak jak przy aktualizacji
 //! (`tp_update::pe_version`). Sprawdza plik zbudowany przez cargo dla tego testu.
 

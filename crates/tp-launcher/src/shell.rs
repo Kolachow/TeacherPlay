@@ -49,6 +49,20 @@ pub fn message_box(title: &str, text: &str) {
     imp::message_box(title, text)
 }
 
+/// `CREATE_NO_WINDOW` dla procesu potomnego (obrona w głębi, Faza 9): oba exe są
+/// aplikacjami okienkowymi (podsystem PE 2), ale gdyby potomny był konsolowy, Windows
+/// nie otworzy dla niego okna konsoli (ani Windows Terminal). Dla procesów okienkowych
+/// flaga nic nie zmienia.
+pub fn without_console(cmd: &mut std::process::Command) -> &mut std::process::Command {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    cmd
+}
+
 #[cfg(windows)]
 mod imp {
     use super::*;

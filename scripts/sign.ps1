@@ -139,6 +139,8 @@ try {
     }
     Assert-ProductVersion $app $Version
     Assert-ProductVersion $launcher $Version
+    Assert-GuiSubsystem $app
+    Assert-GuiSubsystem $launcher
 
     # Niepodpisane exe muszą być tymi z build-release.ps1 (nikt ich nie podmienił).
     foreach ($f in @($app, $launcher)) {
