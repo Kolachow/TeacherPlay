@@ -183,9 +183,11 @@ fn allowed(
 /// - świadomy powrót tego użytkownika („Wróć…”, `tp_launcher::user_floor`) działa jak
 ///   jego własne `pinned`; ręczna instalacja go kończy.
 ///
-/// Po przełączeniu wersji próg użytkownika rośnie do wersji, która działała
-/// (`running` – tę wersję użytkownik uruchomił). Nie do nowej: gdyby nowa nie
-/// wystartowała, launcher musi móc wrócić (PLAN.md §4.3).
+/// Po przełączeniu wersji plik progu użytkownika dostaje wersję, która działała (`running` –
+/// tę wersję użytkownik uruchomił, `UserFloor::record_run`). Gdy launcher potwierdzi
+/// start nowej, próg rośnie do `running` (poprzednia zatwierdzona wersja), więc powrót
+/// po awarii i „Wróć…” do wersji, z której zaktualizowano, działają także długo po udanym
+/// starcie nowej (decyzja autora 10.12.2026, PLAN.md §4.3); starsze są zablokowane.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SharedPolicy {
     pub machine_pinned: bool,
@@ -283,8 +285,9 @@ impl Updater {
         allowed(&state, &self.config.current_version, v, mode)
     }
 
-    /// Po przełączeniu: próg użytkownika = wersja, która działała; ręczna instalacja
-    /// kończy świadomy powrót. Błąd zapisu nie cofa aktualizacji.
+    /// Po przełączeniu: ostatnia wersja użytkownika = wersja, która działała (z niej
+    /// nastąpiła aktualizacja); ręczna instalacja kończy świadomy powrót. Błąd zapisu nie
+    /// cofa aktualizacji.
     fn record_user_floor(&self, mode: InstallMode) {
         let Some(file) = self.shared.as_ref().and_then(|p| p.user_floor.as_ref()) else {
             return;

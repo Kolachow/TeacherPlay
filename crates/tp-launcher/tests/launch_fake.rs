@@ -782,26 +782,61 @@ fn prog_uzytkownika_bez_zadnej_dozwolonej_wersji_to_blad() {
 }
 
 #[test]
-fn swiadomy_powrot_jest_wyjatkiem_od_progu_uzytkownika() {
+fn swiadomy_powrot_do_poprzedniej_a_starsze_zablokowane() {
     let (_tmp, layout, floor) = all_users_install(&["1.1.0", "1.2.0", "1.3.0"], "1.2.0");
+    // Ten użytkownik uruchomił 1.2.0, potem 1.3.0: poprzednia zatwierdzona = 1.2.0.
+    floor.record_run(&v("1.2.0")).unwrap();
     floor.record_run(&v("1.3.0")).unwrap();
-    floor.update(|f| f.allow_rollback(&v("1.2.0"))).unwrap();
+    floor
+        .update(|f| assert!(f.allow_rollback(&v("1.2.0"))))
+        .unwrap();
     let mut fake = Fake::with(&[("1.2.0", &[Behavior::Confirm])]);
     launch::run(&layout, &[], &mut fake, &opts_with(&floor)).unwrap();
     assert_eq!(fake.launched(), ["1.2.0"]);
-    // Start wersji z wyjątku nie zmienia progu ani wyjątku.
-    assert_eq!(floor.load().rollback, Some(v("1.2.0")));
-    // Wyjątek dotyczy tylko tej wersji.
-    fs::write(layout.state_dir.join(STATE_FILE), r#"{"active":"1.1.0"}"#).unwrap();
+    // Start wersji z powrotu nie zmienia progu ani powrotu.
+    let f = floor.load();
+    assert_eq!((f.floor, f.rollback), (Some(v("1.2.0")), Some(v("1.2.0"))));
+    // Niżej zejść się nie da: podmieniony `current.json` z 1.1.0.
+    fs::write(
+        layout.state_dir.join(STATE_FILE),
+        r#"{"active":"1.1.0","previous":"1.1.0"}"#,
+    )
+    .unwrap();
     let mut fake = Fake::with(&[
         ("1.1.0", &[Behavior::Confirm]),
         ("1.3.0", &[Behavior::Confirm]),
     ]);
     launch::run(&layout, &[], &mut fake, &opts_with(&floor)).unwrap();
     assert_eq!(fake.launched(), ["1.3.0"]);
-    // Potwierdzony start wersji ≥ progu kończy powrót.
-    assert_eq!(floor.load().rollback, None);
-    assert_eq!(floor.load().floor, Some(v("1.3.0")));
+    // Potwierdzony start wersji wyższej kończy powrót; próg zostaje na 1.2.0.
+    let f = floor.load();
+    assert_eq!((f.floor, f.rollback), (Some(v("1.2.0")), None));
+}
+
+#[test]
+fn powrot_po_awarii_do_poprzedniej_takze_dlugo_po_udanym_starcie() {
+    let (_tmp, layout, floor) = all_users_install(&["1.2.0", "1.3.0"], "1.2.0");
+    let mut fake = Fake::with(&[("1.2.0", &[Behavior::Confirm])]);
+    launch::run(&layout, &[], &mut fake, &opts_with(&floor)).unwrap();
+    // Aktualizacja 1.2.0 → 1.3.0 i kilka udanych startów nowej wersji.
+    layout.store().update(|s| s.activate(v("1.3.0"))).unwrap();
+    for _ in 0..3 {
+        let mut fake = Fake::with(&[("1.3.0", &[Behavior::Confirm])]);
+        launch::run(&layout, &[], &mut fake, &opts_with(&floor)).unwrap();
+        assert_eq!(fake.launched(), ["1.3.0"]);
+    }
+    let f = floor.load();
+    assert_eq!((f.floor, f.last), (Some(v("1.2.0")), Some(v("1.3.0"))));
+    // Teraz 1.3.0 przestaje startować: powrót do 1.2.0 jest dozwolony.
+    let mut fake = Fake::with(&[
+        ("1.3.0", &[Behavior::Crash(3)]),
+        ("1.2.0", &[Behavior::Confirm]),
+    ]);
+    let rep = launch::run(&layout, &[], &mut fake, &opts_with(&floor)).unwrap();
+    assert_eq!(fake.launched(), ["1.3.0", "1.3.0", "1.2.0"]);
+    assert_eq!(rep.outcome, Some(RunOutcome::Confirmed(v("1.2.0"))));
+    assert_eq!(rep.fallbacks.len(), 1);
+    assert_eq!(floor.load().floor, Some(v("1.2.0")));
 }
 
 #[test]

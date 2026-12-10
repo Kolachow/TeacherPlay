@@ -85,8 +85,9 @@ pub struct UpdateSettings {
 /// Instalacja „dla wszystkich” (decyzja autora 10.12.2026): `pinned` z `current.json`
 /// (zapisywalnego dla wszystkich) jest pomijane. Aktualizacje automatyczne włącza
 /// i wyłącza tylko administrator dla całego komputera (`tp_launcher::policy`), a „Wróć…”
-/// zapisuje wyjątek w progu wersji tego użytkownika (`tp_launcher::user_floor`), który
-/// tp-update traktuje jak `pinned` tego użytkownika.
+/// zapisuje powrót w progu wersji tego użytkownika (`tp_launcher::user_floor`), który
+/// tp-update traktuje jak `pinned` tego użytkownika. Wrócić można tylko do wersji
+/// dozwolonej przez ten próg (jedna poprzednia zatwierdzona wersja).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SharedInstall {
     /// Zasady obok launchera; `None` – launcher nieznany (nic nie da się zmienić).
@@ -181,11 +182,17 @@ impl UpdateUi {
         };
         let mut info = read_info(ctx);
         if let Some(sh) = &self.shared {
-            info.pinned = self.machine_pinned
-                || sh
-                    .user_floor
-                    .as_ref()
-                    .is_some_and(|f| f.load().rollback_active());
+            let floor = sh.user_floor.as_ref().map(UserFloorFile::load);
+            info.pinned =
+                self.machine_pinned || floor.as_ref().is_some_and(|f| f.rollback_active());
+            // „Wróć…” tylko do wersji, którą ten użytkownik może uruchomić (jedna poprzednia
+            // zatwierdzona wersja, `tp_launcher::user_floor`) – `previous` z `current.json`
+            // mógł wpisać inny użytkownik.
+            if let (Some(f), Some(p)) = (&floor, &info.previous) {
+                if !f.allows(p) {
+                    info.previous_installed = false;
+                }
+            }
         }
         self.info = info;
     }
@@ -377,11 +384,17 @@ impl UpdateUi {
         if let Some(h) = &self.handle {
             h.cancel();
         }
-        // „Dla wszystkich”: najpierw wyjątek w progu tego użytkownika – bez niego launcher
-        // nie uruchomi starszej wersji.
+        // „Dla wszystkich”: najpierw powrót w progu tego użytkownika (jego `pinned`). Cel
+        // poniżej progu (starszy niż poprzednia zatwierdzona wersja) – odmowa, nic się nie
+        // zmienia.
         if let Some(file) = self.shared.as_ref().and_then(|s| s.user_floor.as_ref()) {
-            file.update(|f| f.allow_rollback(&target))
+            let mut allowed = false;
+            file.update(|f| allowed = f.allow_rollback(&target))
                 .map_err(|e| StateChangeError::Store(e.to_string()))?;
+            if !allowed {
+                self.refresh_info();
+                return Err(StateChangeError::Changed);
+            }
         }
         let result = ctx.store().update(|s| {
             if s.active != running || s.previous.as_ref() != Some(&target) {
@@ -614,11 +627,13 @@ mod tests {
     }
 
     #[test]
-    fn dla_wszystkich_powrot_zapisuje_wyjatek_w_progu_uzytkownika() {
+    fn dla_wszystkich_powrot_do_poprzedniej_zapisany_w_progu_uzytkownika() {
         let (_dir, ctx) = install_dir("1.3.0", Some("1.2.0"));
         let root = tempfile::tempdir().unwrap();
         let sh = shared(root.path(), false);
         let floor = sh.user_floor.clone().unwrap();
+        // Aktualizacja 1.2.0 → 1.3.0 i udany start 1.3.0: poprzednia = 1.2.0.
+        floor.record_run(&v("1.2.0")).unwrap();
         floor.record_run(&v("1.3.0")).unwrap();
         let mut ui = UpdateUi::with_shared(Some(ctx.clone()), Some(sh));
         assert!(ui.request_roll_back());
@@ -629,6 +644,29 @@ mod tests {
         assert_eq!(ctx.store().read().unwrap().state.active, v("1.2.0"));
         // Świadomy powrót działa jak `pinned` tego użytkownika.
         assert!(ui.info().pinned);
+    }
+
+    #[test]
+    fn dla_wszystkich_wroc_nie_schodzi_ponizej_poprzedniej_wersji() {
+        // `current.json` (zapisywalny dla wszystkich) wskazuje 1.1.0 jako poprzednią, a ten
+        // użytkownik zatwierdził 1.2.0 → 1.3.0: próg 1.2.0.
+        let (_dir, ctx) = install_dir("1.3.0", Some("1.1.0"));
+        let root = tempfile::tempdir().unwrap();
+        let sh = shared(root.path(), false);
+        let floor = sh.user_floor.clone().unwrap();
+        floor.record_run(&v("1.2.0")).unwrap();
+        floor.record_run(&v("1.3.0")).unwrap();
+        let before = std::fs::read(floor.path()).unwrap();
+        let mut ui = UpdateUi::with_shared(Some(ctx.clone()), Some(sh));
+        // Przycisk „Wróć…” się nie pokazuje.
+        assert!(!ui.request_roll_back());
+        assert_eq!(ui.settings().roll_back_to, None);
+        // Wymuszone potwierdzenie (np. stan zmieniony po otwarciu okna) – odmowa.
+        ui.confirm = Some(v("1.1.0"));
+        assert_eq!(ui.roll_back(), Err(StateChangeError::Changed));
+        assert_eq!(std::fs::read(floor.path()).unwrap(), before);
+        let s = ctx.store().read().unwrap().state;
+        assert_eq!((s.active, s.previous), (v("1.3.0"), Some(v("1.1.0"))));
     }
 
     #[test]

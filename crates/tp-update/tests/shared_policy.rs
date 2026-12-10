@@ -70,8 +70,11 @@ fn zasada_administratora_blokuje_takze_reczna_instalacje() {
 fn swiadomy_powrot_uzytkownika_dziala_jak_jego_pinned() {
     let env = Env::new(&["1.2.0", "1.3.0"], "1.2.0", Some("1.3.0"));
     let floor = floor_file(&env);
+    floor.record_run(&v("1.2.0")).unwrap();
     floor.record_run(&v("1.3.0")).unwrap();
-    floor.update(|f| f.allow_rollback(&v("1.2.0"))).unwrap();
+    floor
+        .update(|f| assert!(f.allow_rollback(&v("1.2.0"))))
+        .unwrap();
     env.publish("1.3.0", &new_package("1.3.0"), None);
     let up = env.updater().with_shared_policy(policy(&env, false, false));
     let out = up.run_auto(&NoObserver).unwrap();
@@ -83,6 +86,7 @@ fn swiadomy_powrot_uzytkownika_dziala_jak_jego_pinned() {
     up.install(&release, InstallMode::Manual, &NoObserver)
         .unwrap();
     assert_eq!(env.state().active, v("1.3.0"));
+    // Próg zostaje na poprzedniej zatwierdzonej wersji (1.2.0, jedna poprzednia).
     let f = floor.load();
-    assert_eq!((f.floor, f.rollback), (Some(v("1.3.0")), None));
+    assert_eq!((f.floor, f.rollback), (Some(v("1.2.0")), None));
 }

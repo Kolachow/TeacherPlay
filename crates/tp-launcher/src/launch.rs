@@ -31,9 +31,11 @@
 //! nie trafia do `failed_versions`, a do końca tego uruchomienia jest traktowana jak
 //! nieobecna (powrót z powodem `missing` do poprzedniej albo najnowszej dopuszczalnej).
 //! Wersje niższe niż [`InstallLayout::min_version`] są pomijane tak samo, a także niższe niż
-//! próg tego użytkownika ([`crate::user_floor`], [`LaunchOptions::user_floor`]) – poza
-//! wersją, do której użytkownik świadomie wrócił („Wróć…”). Potwierdzony start podnosi
-//! próg użytkownika do uruchomionej wersji.
+//! próg tego użytkownika ([`crate::user_floor`], [`LaunchOptions::user_floor`]). Próg
+//! użytkownika to poprzednia zatwierdzona wersja: potwierdzony start wersji wyższej niż
+//! ostatnio uruchomiona podnosi go do tej ostatniej, więc powrót po awarii do bezpośrednio
+//! poprzedniej wersji działa także długo po udanym starcie nowej (decyzja autora
+//! 10.12.2026), a starsze wersje są pomijane.
 
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
@@ -309,7 +311,7 @@ pub fn run<S: Spawner>(
 struct Eligible {
     /// [`InstallLayout::min_version`].
     floor: Option<AppVersion>,
-    /// Próg tego użytkownika (z wyjątkiem świadomego powrotu).
+    /// Próg tego użytkownika (poprzednia zatwierdzona wersja).
     user: Option<UserFloor>,
     /// Odrzucone przez strażnika.
     rejected: HashSet<AppVersion>,
