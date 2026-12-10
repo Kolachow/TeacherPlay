@@ -269,6 +269,7 @@ mod tests {
             "detail_list",
             "marker",
             "media",
+            "part_note",
             "playlist",
             "playlist_item",
             "segment_override",

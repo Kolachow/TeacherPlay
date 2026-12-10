@@ -1,11 +1,12 @@
-//! Identyfikatory wierszy playlist i odczyt modyfikacji pozycji (pauzy, znaczniki).
+//! Identyfikatory wierszy playlist i odczyt modyfikacji pozycji (pauzy, znaczniki, opisy
+//! części).
 //!
 //! Zapis tych danych odbywa się wyłącznie przez komendy ([`crate::command`]), żeby każda
 //! zmiana trafiła do historii cofania.
 
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
-use tp_core::PauseOverride;
+use tp_core::{PartNote, PauseOverride, RecordingHash};
 
 use crate::db::Store;
 use crate::error::{Error, Result};
@@ -148,6 +149,31 @@ pub(crate) fn read_marker(conn: &Connection, id: MarkerId) -> Result<Option<Mark
     .transpose()
 }
 
+pub(crate) fn read_part_notes(conn: &Connection, item: ItemId) -> Result<Vec<PartNote>> {
+    let mut st = conn.prepare_cached(
+        "SELECT at_frame, text FROM part_note WHERE item_id = ?1 ORDER BY at_frame",
+    )?;
+    let rows = st.query_map([item.0], |r| {
+        Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
+    })?;
+    rows.map(|row| {
+        let (at, text) = row?;
+        Ok(PartNote {
+            at: frame_from_sql(at)?,
+            text,
+        })
+    })
+    .collect()
+}
+
+/// Opis zakotwiczony dokładnie w ramce `at` pozycji.
+pub(crate) fn read_part_note(conn: &Connection, item: ItemId, at: u64) -> Result<Option<String>> {
+    Ok(conn
+        .prepare_cached("SELECT text FROM part_note WHERE item_id = ?1 AND at_frame = ?2")?
+        .query_row(params![item.0, frame_to_sql(at)?], |r| r.get(0))
+        .optional()?)
+}
+
 /// Playlista, do której należy pozycja (`None` = brak pozycji).
 pub(crate) fn item_playlist(conn: &Connection, item: ItemId) -> Result<Option<PlaylistId>> {
     Ok(conn
@@ -169,6 +195,35 @@ impl Store {
     /// Znaczniki pozycji (rosnąco po ramce).
     pub fn markers(&self, item: ItemId) -> Result<Vec<Marker>> {
         read_markers(self.conn(), item)
+    }
+
+    /// Opisy części pozycji (rosnąco po kotwicy) – wejście dla `tp_core::notes_for_parts`
+    /// i `tp_core::note_for_range`.
+    pub fn part_notes(&self, item: ItemId) -> Result<Vec<PartNote>> {
+        read_part_notes(self.conn(), item)
+    }
+
+    /// Opisy części nagrania w playliście – dla bloków linii szczegółowej, które wskazują
+    /// nagranie hashem, a nie pozycją. Gdy nagranie jest w kilku pozycjach playlisty, opisy
+    /// pierwszej z nich (kolejność playlisty); gdy w żadnej – pusto.
+    pub fn part_notes_for_recording(
+        &self,
+        playlist: PlaylistId,
+        recording: &RecordingHash,
+    ) -> Result<Vec<PartNote>> {
+        let item: Option<i64> = self
+            .conn()
+            .prepare_cached(
+                "SELECT i.id FROM playlist_item i JOIN media m ON m.id = i.media_id
+                 WHERE i.playlist_id = ?1 AND m.sha256 = ?2
+                 ORDER BY i.position, i.id LIMIT 1",
+            )?
+            .query_row(params![playlist.0, recording.as_str()], |r| r.get(0))
+            .optional()?;
+        match item {
+            Some(id) => read_part_notes(self.conn(), ItemId(id)),
+            None => Ok(Vec::new()),
+        }
     }
 
     /// Jeden znacznik.

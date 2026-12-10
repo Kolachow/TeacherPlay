@@ -1,6 +1,6 @@
 //! Import i eksport playlist: plik `.tpplaylist` (PLAN.md §3.3 „Import/eksport playlist”).
 //!
-//! # Format (wersja 2; wersja 1 = bez linii szczegółowej)
+//! # Format (wersja 3; wersja 2 = bez opisów części, wersja 1 = też bez linii szczegółowej)
 //!
 //! Archiwum ZIP:
 //! - `playlist.json` (UTF-8) – dokument opisany przez [`FORMAT_NAME`], [`FORMAT_VERSION`]:
@@ -9,14 +9,17 @@
 //!   Pozycja: `{ "title": "…"|null, "sha256": "<64 znaki hex>", "ext": "mp3", "original_name":
 //!   "…", "size_bytes": 123, "pauses": [ {"at": ramka, "action": "skip"} |
 //!   {"at": ramka, "action": "length", "ms": 2500} ], "markers": [ {"at": ramka, "label": "…",
-//!   "color": 16711680|null} ] }`. Ramki są w ramkach źródła (jak w bazie).
+//!   "color": 16711680|null} ], "notes": [ {"at": ramka, "text": "…"} ] }`. Ramki są
+//!   w ramkach źródła (jak w bazie). `notes` (od wersji 3, pomijane, gdy puste) – opisy
+//!   części nagrania (`tp_core::PartNote`, kotwica w ramce źródła).
 //!   Linia (szczegółowa albo zapisana lista fragmentów, od wersji 2): `{ "items": [ {"sha256":
 //!   "…", "ext": "mp3", "original_name": "…", "size_bytes": 123, "start": ramka, "end": ramka,
 //!   "gap_ms": 600} ], "start": {"item": numer części od 0, "at": ramka}|null }`. Nagrania
 //!   części są dopasowywane jak nagrania pozycji (także te, których nie ma w żadnej pozycji).
-//!   Eksport zapisuje `version: 1`, gdy playlista nie ma linii ani zapisanych list (plik
-//!   czyta wtedy także program 1.0), a `version: 2` w przeciwnym razie (1.0 odrzuci go jako
-//!   „z nowszej wersji” zamiast po cichu zgubić linię).
+//!   Eksport zapisuje najniższą wersję, która mieści dane: `3`, gdy jest choć jeden opis
+//!   części, `2`, gdy jest linia albo zapisana lista, inaczej `1` (plik czyta wtedy także
+//!   program 1.0). Starszy program odrzuca nowszy plik jako „z nowszej wersji” zamiast po
+//!   cichu zgubić linię albo opisy.
 //! - `audio/<sha256>.<ext>` – opcjonalnie nagrania (tryb [`ExportMode::WithRecordings`]),
 //!   zapisane bez kompresji (dźwięk jest już skompresowany).
 //!
@@ -58,12 +61,15 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use rusqlite::{params, Connection, Transaction, TransactionBehavior};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use tp_core::{FrameRange, PauseAction, PauseOverride, MAX_DETAIL_ITEMS, MAX_GAP_MS};
+use tp_core::{
+    normalize_part_note, FrameRange, PartNote, PauseAction, PauseOverride, MAX_DETAIL_ITEMS,
+    MAX_GAP_MS, MAX_PART_NOTES,
+};
 use zip::result::ZipError;
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
-use crate::command::{Edit, Run};
+use crate::command::{write_part_note, Edit, Run};
 use crate::db::{now_ms, Store};
 use crate::detail::{
     known_total_frames, normalize_detail_list_name, read_detail_rows, read_list_rows,
@@ -77,8 +83,10 @@ use crate::playlist::{insert_playlist, normalize_playlist_name};
 /// Wartość pola `format` w `playlist.json`.
 pub const FORMAT_NAME: &str = "tpplaylist";
 /// Bieżąca (i najnowsza obsługiwana) wersja formatu.
-pub const FORMAT_VERSION: u32 = 2;
-/// Wersja zapisywana, gdy playlista nie ma linii szczegółowej ani zapisanych list.
+pub const FORMAT_VERSION: u32 = 3;
+/// Wersja zapisywana, gdy playlista ma linię szczegółową albo listy, ale nie ma opisów części.
+const FORMAT_VERSION_DETAIL: u32 = 2;
+/// Wersja zapisywana, gdy playlista nie ma linii szczegółowej, zapisanych list ani opisów.
 const FORMAT_VERSION_PLAIN: u32 = 1;
 /// Zalecane rozszerzenie pliku.
 pub const FILE_EXTENSION: &str = "tpplaylist";
@@ -165,6 +173,15 @@ struct ItemDoc {
     pauses: Vec<PauseDoc>,
     #[serde(default)]
     markers: Vec<MarkerDoc>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    notes: Vec<NoteDoc>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct NoteDoc {
+    at: u64,
+    #[serde(default)]
+    text: String,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -206,6 +223,8 @@ pub struct ExportReport {
     pub detail_items: usize,
     /// Zapisane listy fragmentów.
     pub detail_lists: usize,
+    /// Opisy części (we wszystkich pozycjach).
+    pub part_notes: usize,
     /// Liczba plików audio zapisanych w archiwum.
     pub recordings_included: usize,
     /// Hashe nagrań, których pliku brakowało w bibliotece (nie trafiły do archiwum).
@@ -232,6 +251,9 @@ pub struct ImportLimits {
     pub max_detail_items: usize,
     /// Zapisane listy fragmentów.
     pub max_detail_lists: usize,
+    /// Opisy części we wszystkich pozycjach razem (jednej pozycji – najwyżej
+    /// [`MAX_PART_NOTES`]).
+    pub max_part_notes: usize,
 }
 
 impl Default for ImportLimits {
@@ -248,6 +270,7 @@ impl Default for ImportLimits {
             max_total_recording_bytes: 4 * GIB,
             max_detail_items: MAX_DETAIL_ITEMS,
             max_detail_lists: MAX_DETAIL_LISTS,
+            max_part_notes: 100_000,
         }
     }
 }
@@ -279,6 +302,9 @@ pub enum ImportWarning {
     InvalidDetailStart { list: Option<usize> },
     /// Zapisana lista bez poprawnej nazwy dostała nazwę zastępczą (`#<numer od 1>`).
     DetailListRenamed { list: usize },
+    /// Pominięto nieprawidłowy opis części pozycji o tym numerze (od 0): pusty tekst albo
+    /// kotwica poza zakresem nagrania.
+    InvalidPartNote { item: usize },
 }
 
 /// Wynik importu.
@@ -291,6 +317,8 @@ pub struct ImportReport {
     /// Części linii szczegółowej i zapisanych list (łącznie).
     pub detail_items: usize,
     pub detail_lists: usize,
+    /// Opisy części (we wszystkich pozycjach).
+    pub part_notes: usize,
     /// Nagrania skopiowane z archiwum do biblioteki.
     pub recordings_added: usize,
     /// Nagrania, które już były w bibliotece.
@@ -432,7 +460,17 @@ impl Store {
         // Nagrania do dołączenia, każde raz, w kolejności pierwszego użycia.
         let mut recordings: Vec<(String, AudioKind, PathBuf, u64)> = Vec::new();
         let mut missing = Vec::new();
+        let mut part_notes = 0;
         for item in &items {
+            let notes: Vec<NoteDoc> = self
+                .part_notes(item.id)?
+                .into_iter()
+                .map(|n| NoteDoc {
+                    at: n.at,
+                    text: n.text,
+                })
+                .collect();
+            part_notes += notes.len();
             let media = self.media(item.media)?.ok_or(Error::MediaNotFound)?;
             docs.push(ItemDoc {
                 title: item.title.clone(),
@@ -465,6 +503,7 @@ impl Store {
                         color: m.color,
                     })
                     .collect(),
+                notes,
             });
             if mode == ExportMode::WithRecordings {
                 self.want_recording(&media.sha256, Some(&media), &mut recordings, &mut missing);
@@ -513,10 +552,12 @@ impl Store {
                 start: line.start,
             });
         }
-        let version = if detail.is_none() && detail_lists.is_empty() {
-            FORMAT_VERSION_PLAIN
-        } else {
+        let version = if part_notes > 0 {
             FORMAT_VERSION
+        } else if detail.is_some() || !detail_lists.is_empty() {
+            FORMAT_VERSION_DETAIL
+        } else {
+            FORMAT_VERSION_PLAIN
         };
         let lists_count = detail_lists.len();
         let doc = Doc {
@@ -552,6 +593,7 @@ impl Store {
             items: items.len(),
             detail_items,
             detail_lists: lists_count,
+            part_notes,
             recordings_included: recordings.len(),
             recordings_missing: missing,
         })
@@ -600,6 +642,13 @@ fn check_export_limits(
     });
     if modifications > limits.max_modifications {
         return too_large("liczba pauz i znaczników");
+    }
+    let notes = doc
+        .items
+        .iter()
+        .fold(0usize, |n, it| n.saturating_add(it.notes.len()));
+    if notes > limits.max_part_notes || doc.items.iter().any(|it| it.notes.len() > MAX_PART_NOTES) {
+        return too_large("liczba opisów części");
     }
     if doc.detail_lists.len() > limits.max_detail_lists {
         return too_large("liczba zapisanych list");
@@ -671,6 +720,8 @@ struct PlannedItem {
     media: usize,
     overrides: Vec<PauseOverride>,
     markers: Vec<NewMarker>,
+    /// Opisy części (kotwice jeszcze nieprzycięte do długości nagrania).
+    notes: Vec<PartNote>,
 }
 
 /// Zwalidowane nagranie opisane w pliku (każdy hash raz).
@@ -865,7 +916,10 @@ impl Store {
         let playlist = insert_playlist(&tx, &name)?;
         let item_count = items.len();
         let mut run = Run::default();
-        for it in items {
+        // Długości nagrań: zakresy części i kotwice opisów przycinane do znanej długości (D2).
+        let line_media = read_line_media(&tx, &ids)?;
+        let mut part_notes = 0;
+        for (index, it) in items.into_iter().enumerate() {
             Edit::AddItem {
                 media: ids[it.media],
                 title: it.title,
@@ -874,11 +928,22 @@ impl Store {
                 markers: it.markers,
             }
             .run(&tx, playlist, &mut run)?;
+            let item = *run
+                .created_items
+                .last()
+                .ok_or(Error::InvalidData("import: brak nowej pozycji".into()))?;
+            let total = line_media[it.media].total;
+            for note in it.notes {
+                if total.is_some_and(|t| note.at >= t) {
+                    warnings.push(ImportWarning::InvalidPartNote { item: index });
+                    continue;
+                }
+                write_part_note(&tx, item, note.at, Some(&note.text))?;
+                part_notes += 1;
+            }
         }
         // Linia i zapisane listy: wstawianie wsadowe (przygotowane zapytania, pozycje 0..n,
         // bez ponownego czytania linii) – czas liniowy w liczbie części (przegląd Fazy 9, D1).
-        // Zakresy przycinane do znanej długości nagrań (D2).
-        let line_media = read_line_media(&tx, &ids)?;
         if lists.len() > MAX_DETAIL_LISTS {
             return Err(Error::DetailLimit("liczba zapisanych list"));
         }
@@ -901,6 +966,7 @@ impl Store {
             items: item_count,
             detail_items,
             detail_lists: lists_count,
+            part_notes,
             recordings_added,
             recordings_present,
             missing,
@@ -1113,6 +1179,7 @@ fn validate(doc: Doc, fallback_name: &str, limits: &ImportLimits) -> Result<Plan
     let mut by_hash: HashMap<String, usize> = HashMap::new();
     let mut items = Vec::with_capacity(doc.items.len());
     let mut modifications = 0usize;
+    let mut notes_total = 0usize;
 
     if doc.detail_lists.len() > limits.max_detail_lists {
         return Err(Error::PlaylistFileTooLarge("liczba zapisanych list"));
@@ -1132,6 +1199,10 @@ fn validate(doc: Doc, fallback_name: &str, limits: &ImportLimits) -> Result<Plan
             .saturating_add(it.markers.len());
         if modifications > limits.max_modifications {
             return Err(Error::PlaylistFileTooLarge("liczba pauz i znaczników"));
+        }
+        notes_total = notes_total.saturating_add(it.notes.len());
+        if notes_total > limits.max_part_notes || it.notes.len() > MAX_PART_NOTES {
+            return Err(Error::PlaylistFileTooLarge("liczba opisów części"));
         }
         let media_index = register_media(
             &mut media,
@@ -1169,6 +1240,16 @@ fn validate(doc: Doc, fallback_name: &str, limits: &ImportLimits) -> Result<Plan
                 color: m.color.filter(|c| *c <= 0x00FF_FFFF),
             });
         }
+        // Ostatni opis dla danej ramki wygrywa (klucz bazy: pozycja + ramka).
+        let mut notes: BTreeMap<u64, String> = BTreeMap::new();
+        for n in it.notes {
+            match normalize_part_note(&n.text) {
+                Some(text) if PartNote::anchor_is_valid(n.at) => {
+                    notes.insert(n.at, text);
+                }
+                _ => warnings.push(ImportWarning::InvalidPartNote { item: index }),
+            }
+        }
         let title = it
             .title
             .map(|t| clean_text(&t, MAX_TITLE_CHARS))
@@ -1181,6 +1262,10 @@ fn validate(doc: Doc, fallback_name: &str, limits: &ImportLimits) -> Result<Plan
                 .map(|(at, action)| PauseOverride { at, action })
                 .collect(),
             markers,
+            notes: notes
+                .into_iter()
+                .map(|(at, text)| PartNote { at, text })
+                .collect(),
         });
     }
     let detail = match doc.detail {

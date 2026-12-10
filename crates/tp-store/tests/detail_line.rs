@@ -199,7 +199,7 @@ fn migracja_bazy_1_0_z_kopia_i_powrot_do_1_0() {
     let mut store = opened.store;
     assert_eq!(store.migration().from, 2);
     assert_eq!(store.migration().to, SCHEMA_VERSION);
-    assert_eq!(SCHEMA_VERSION, 3);
+    assert_eq!(SCHEMA_VERSION, 4);
 
     // Kopia sprzed migracji: schemat 1.0 z danymi.
     let copy = data.snapshots_dir().join("1.0.1").join("teacherplay.db");

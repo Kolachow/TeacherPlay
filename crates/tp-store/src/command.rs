@@ -17,8 +17,9 @@
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use tp_core::{
-    DetailItemId, FrameRange, PauseAction, PauseOverride, StartMarker, DEFAULT_GAP_MS,
-    MAX_DETAIL_ITEMS, MAX_GAP_MS,
+    normalize_part_note, plan_part_note, DetailItemId, FrameRange, NoteChange, NotePlan, PartNote,
+    PauseAction, PauseOverride, StartMarker, DEFAULT_GAP_MS, MAX_DETAIL_ITEMS, MAX_GAP_MS,
+    MAX_PART_NOTES,
 };
 
 use crate::db::now_ms;
@@ -30,8 +31,8 @@ use crate::detail::{
 use crate::error::{Error, Result};
 use crate::library::MediaId;
 use crate::model::{
-    frame_to_sql, item_playlist, read_marker, read_markers, read_overrides, ItemId, Marker,
-    MarkerId, NewMarker, PlaylistId,
+    frame_to_sql, item_playlist, read_marker, read_markers, read_overrides, read_part_note,
+    read_part_notes, ItemId, Marker, MarkerId, NewMarker, PlaylistId,
 };
 use crate::schema::pause_action_to_columns;
 
@@ -80,10 +81,16 @@ pub enum CommandKind {
     DetailListMove,
     /// Wczytanie listy do linii szczegółowej (zastępuje jej zawartość).
     DetailListLoad,
+    /// Opis części: nowy (część nie miała opisu).
+    PartNoteSet,
+    /// Opis części: zmiana tekstu.
+    PartNoteEdit,
+    /// Opis części: usunięcie.
+    PartNoteRemove,
 }
 
 impl CommandKind {
-    pub const ALL: [CommandKind; 26] = [
+    pub const ALL: [CommandKind; 29] = [
         Self::PauseLength,
         Self::PauseSkip,
         Self::PauseRestore,
@@ -110,6 +117,9 @@ impl CommandKind {
         Self::DetailListReplace,
         Self::DetailListMove,
         Self::DetailListLoad,
+        Self::PartNoteSet,
+        Self::PartNoteEdit,
+        Self::PartNoteRemove,
     ];
 
     /// Stała nazwa (kolumna `undo_log.label`, sufiks klucza Fluent). Nie zmieniać – jest w bazie.
@@ -141,6 +151,9 @@ impl CommandKind {
             Self::DetailListReplace => "detail-list-replace",
             Self::DetailListMove => "detail-list-move",
             Self::DetailListLoad => "detail-list-load",
+            Self::PartNoteSet => "part-note-set",
+            Self::PartNoteEdit => "part-note-edit",
+            Self::PartNoteRemove => "part-note-remove",
         }
     }
 
@@ -251,6 +264,14 @@ pub enum Edit {
     /// Zastępuje bieżącą linię kopią listy.
     LoadDetailList {
         id: DetailListId,
+    },
+    /// Opis części zakotwiczony dokładnie w ramce `at` pozycji (jak [`Edit::SetPause`]);
+    /// tekst jest normalizowany (`tp_core::normalize_part_note`), a `None` albo pusty po
+    /// normalizacji usuwa opis. Zwykle używane przez [`Command::part_note`].
+    SetPartNote {
+        item: ItemId,
+        at: u64,
+        text: Option<String>,
     },
 }
 
@@ -445,6 +466,41 @@ impl Command {
         Self::new(CommandKind::DetailListLoad, Edit::LoadDetailList { id })
     }
 
+    /// Ustawia, zmienia albo usuwa (pusty tekst) opis części `index` pozycji `item` – jeden
+    /// krok cofania. `parts` – bieżące części nagrania (np. `tp_core::sound_parts`), `notes` –
+    /// bieżące opisy pozycji ([`crate::Store::part_notes`]). Rodzaj komendy (ustaw / zmień /
+    /// usuń) wynika ze stanu. `None`, gdy `index` jest spoza listy albo nic by się nie
+    /// zmieniło. Reguły kotwiczenia: `tp_core::plan_part_note`.
+    pub fn part_note(
+        item: ItemId,
+        parts: &[FrameRange],
+        notes: &[PartNote],
+        index: usize,
+        text: &str,
+    ) -> Option<Self> {
+        plan_part_note(parts, notes, index, text).map(|plan| Self::from_note_plan(item, plan))
+    }
+
+    /// Komenda z gotowego planu `tp_core::plan_part_note`.
+    pub fn from_note_plan(item: ItemId, plan: NotePlan) -> Self {
+        let kind = match plan.change {
+            NoteChange::Set => CommandKind::PartNoteSet,
+            NoteChange::Edit => CommandKind::PartNoteEdit,
+            NoteChange::Remove => CommandKind::PartNoteRemove,
+        };
+        let removals = plan.remove.into_iter().map(|at| Edit::SetPartNote {
+            item,
+            at,
+            text: None,
+        });
+        let set = plan.set.map(|n| Edit::SetPartNote {
+            item,
+            at: n.at,
+            text: Some(n.text),
+        });
+        Self::composite(kind, removals.chain(set))
+    }
+
     /// „Wyślij do playlisty”: wykonać w historii playlisty docelowej.
     pub fn send_to_playlist(source: ItemId) -> Self {
         Self::new(
@@ -506,6 +562,16 @@ pub(crate) struct ItemSnapshot {
     pub(crate) created_at: i64,
     pub(crate) overrides: Vec<OverrideRepr>,
     pub(crate) markers: Vec<Marker>,
+    /// Opisy części (od schematu 4; starsze zapisy historii ich nie mają).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) notes: Vec<NoteRepr>,
+}
+
+/// Opis części w zapisie historii.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct NoteRepr {
+    pub(crate) at: u64,
+    pub(crate) text: String,
 }
 
 /// Odwracalna zmiana jednego wiersza (lub kolejności pozycji).
@@ -591,6 +657,13 @@ pub(crate) enum Change {
         before: Vec<(DetailListId, i64)>,
         after: Vec<(DetailListId, i64)>,
     },
+    /// Opis części pozycji zakotwiczony w ramce `at` (`None` = brak opisu).
+    PartNote {
+        item: ItemId,
+        at: u64,
+        before: Option<String>,
+        after: Option<String>,
+    },
 }
 
 #[derive(Serialize, Deserialize)]
@@ -622,7 +695,8 @@ pub(crate) fn decode_changes(payload: &str) -> Result<Vec<Change>> {
 /// Co zmieniła komenda / cofnięcie / ponowienie – UI przeładowuje tylko te dane.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Affected {
-    /// Pozycje, których pauzy lub znaczniki się zmieniły (także wstawione i usunięte).
+    /// Pozycje, których pauzy, znaczniki lub opisy części się zmieniły (także wstawione
+    /// i usunięte).
     pub items: std::collections::BTreeSet<ItemId>,
     /// Zmienił się skład, kolejność lub nazwy pozycji playlisty.
     pub item_list: bool,
@@ -735,12 +809,23 @@ impl Change {
                 before: after,
                 after: before,
             },
+            Self::PartNote {
+                item,
+                at,
+                before,
+                after,
+            } => Self::PartNote {
+                item,
+                at,
+                before: after,
+                after: before,
+            },
         }
     }
 
     pub(crate) fn record(&self, out: &mut Affected) {
         match self {
-            Self::Pause { item, .. } => {
+            Self::Pause { item, .. } | Self::PartNote { item, .. } => {
                 out.items.insert(*item);
             }
             Self::MarkerInsert { marker } | Self::MarkerDelete { marker } => {
@@ -997,6 +1082,18 @@ impl Change {
                 }
                 Ok(())
             }
+            Self::PartNote {
+                item,
+                at,
+                before,
+                after,
+            } => {
+                let current = read_part_note(conn, *item, *at)?;
+                expect(current == *before, || {
+                    format!("opis części {at} pozycji {}: jest {current:?}", item.0)
+                })?;
+                write_part_note(conn, *item, *at, after.as_deref())
+            }
         }
     }
 }
@@ -1053,6 +1150,31 @@ fn write_pause(conn: &Connection, item: ItemId, at: u64, action: Option<PauseRep
     Ok(())
 }
 
+pub(crate) fn write_part_note(
+    conn: &Connection,
+    item: ItemId,
+    at: u64,
+    text: Option<&str>,
+) -> Result<()> {
+    let at = frame_to_sql(at)?;
+    match text {
+        None => {
+            conn.execute(
+                "DELETE FROM part_note WHERE item_id = ?1 AND at_frame = ?2",
+                params![item.0, at],
+            )?;
+        }
+        Some(text) => {
+            conn.execute(
+                "INSERT INTO part_note (item_id, at_frame, text) VALUES (?1, ?2, ?3)
+                 ON CONFLICT (item_id, at_frame) DO UPDATE SET text = excluded.text",
+                params![item.0, at, text],
+            )?;
+        }
+    }
+    Ok(())
+}
+
 fn insert_marker(conn: &Connection, m: &Marker) -> Result<()> {
     conn.execute(
         "INSERT INTO marker (id, item_id, at_frame, label, color) VALUES (?1, ?2, ?3, ?4, ?5)",
@@ -1079,6 +1201,9 @@ fn insert_item(conn: &Connection, s: &ItemSnapshot) -> Result<()> {
     }
     for m in &s.markers {
         insert_marker(conn, m)?;
+    }
+    for n in &s.notes {
+        write_part_note(conn, s.id, n.at, Some(&n.text))?;
     }
     Ok(())
 }
@@ -1111,6 +1236,13 @@ pub(crate) fn read_snapshot(conn: &Connection, id: ItemId) -> Result<Option<Item
         created_at,
         overrides,
         markers: read_markers(conn, id)?,
+        notes: read_part_notes(conn, id)?
+            .into_iter()
+            .map(|n| NoteRepr {
+                at: n.at,
+                text: n.text,
+            })
+            .collect(),
     }))
 }
 
@@ -1221,7 +1353,15 @@ impl Edit {
                 markers,
             } => {
                 add_item(
-                    conn, playlist, *media, title, *index, overrides, markers, run,
+                    conn,
+                    playlist,
+                    *media,
+                    title,
+                    *index,
+                    overrides,
+                    markers,
+                    &[],
+                    run,
                 )?;
             }
             Edit::CopyItem { source, index } => {
@@ -1246,6 +1386,7 @@ impl Edit {
                     *index,
                     &overrides,
                     &markers,
+                    &src.notes,
                     run,
                 )?;
             }
@@ -1406,9 +1547,44 @@ impl Edit {
                 let source = read_list_rows(conn, *id)?;
                 replace_line(conn, playlist, None, &source, run)?;
             }
+            Edit::SetPartNote { item, at, text } => {
+                check_item(conn, playlist, *item)?;
+                if !PartNote::anchor_is_valid(*at) {
+                    return Err(Error::InvalidData(format!(
+                        "kotwica opisu poza zakresem: {at}"
+                    )));
+                }
+                let before = read_part_note(conn, *item, *at)?;
+                let after = text.as_deref().and_then(normalize_part_note);
+                if before.is_none() && after.is_some() {
+                    check_note_limit(conn, *item)?;
+                }
+                if before != after {
+                    run.push(
+                        conn,
+                        Change::PartNote {
+                            item: *item,
+                            at: *at,
+                            before,
+                            after,
+                        },
+                    )?;
+                }
+            }
         }
         Ok(())
     }
+}
+
+/// Pozycja może mieć najwyżej [`MAX_PART_NOTES`] opisów.
+fn check_note_limit(conn: &Connection, item: ItemId) -> Result<()> {
+    let n: i64 = conn
+        .prepare_cached("SELECT COUNT(*) FROM part_note WHERE item_id = ?1")?
+        .query_row([item.0], |r| r.get(0))?;
+    if usize::try_from(n).unwrap_or(usize::MAX) >= MAX_PART_NOTES {
+        return Err(Error::DetailLimit("liczba opisów części"));
+    }
+    Ok(())
 }
 
 fn check_gap(gap_after_ms: u32) -> Result<()> {
@@ -1722,6 +1898,7 @@ fn add_item(
     index: Option<usize>,
     overrides: &[PauseOverride],
     markers: &[NewMarker],
+    notes: &[NoteRepr],
     run: &mut Run,
 ) -> Result<()> {
     let position: i64 = conn.query_row(
@@ -1740,6 +1917,9 @@ fn add_item(
     }
     for m in markers {
         new_marker(conn, id, m)?;
+    }
+    for n in notes {
+        write_part_note(conn, id, n.at, Some(&n.text))?;
     }
     let snap = read_snapshot(conn, id)?.ok_or(Error::NotFound {
         what: "pozycja",
@@ -1870,6 +2050,10 @@ mod tests {
                         action: PauseRepr::Skip,
                     }],
                     markers: vec![marker],
+                    notes: vec![NoteRepr {
+                        at: 15,
+                        text: "Dialog".into(),
+                    }],
                 },
             },
             Change::Reorder {
@@ -1877,11 +2061,23 @@ mod tests {
                 before: vec![(ItemId(1), 0), (ItemId(2), 1)],
                 after: vec![(ItemId(1), 1), (ItemId(2), 0)],
             },
+            Change::PartNote {
+                item: ItemId(3),
+                at: 77,
+                before: None,
+                after: Some("Pytanie „2”".into()),
+            },
         ];
         let text = encode_changes(&changes).unwrap();
         assert_eq!(decode_changes(&text).unwrap(), changes);
         for c in &changes {
             assert_eq!(&c.inverse().inverse(), c);
+        }
+        // Zapis pozycji sprzed schematu 4 (bez opisów) nadal się wczytuje.
+        let old = r#"{"v":1,"changes":[{"op":"item_delete","item":{"id":3,"playlist":1,"media":9,"position":2,"title":null,"created_at":123,"overrides":[],"markers":[]}}]}"#;
+        match &decode_changes(old).unwrap()[0] {
+            Change::ItemDelete { item } => assert!(item.notes.is_empty()),
+            other => panic!("{other:?}"),
         }
     }
 

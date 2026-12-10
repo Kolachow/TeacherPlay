@@ -16,7 +16,7 @@ use tp_core::{PauseAction, PauseOverride};
 use crate::error::{Error, Result};
 
 /// Migracje w kolejności; wersja schematu = liczba zastosowanych migracji.
-pub const MIGRATIONS: &[&str] = &[MIGRATION_1, MIGRATION_2, MIGRATION_3];
+pub const MIGRATIONS: &[&str] = &[MIGRATION_1, MIGRATION_2, MIGRATION_3, MIGRATION_4];
 
 /// Najnowsza wersja schematu znana tej wersji programu.
 pub const SCHEMA_VERSION: u32 = MIGRATIONS.len() as u32;
@@ -210,6 +210,24 @@ INSERT OR REPLACE INTO session_state (key, value)
     FROM session_state d
     WHERE d.key = 'detail' AND trim(d.value) <> 'null';
 DELETE FROM session_state WHERE key = 'detail';
+"#;
+
+/// Wersja 4 (program 1.1): opisy części nagrania (`tp_core::PartNote`, PLAN.md §13 uwaga 5).
+///
+/// - `part_note` – opis części pozycji playlisty, jak `segment_override`: kotwica to ramka
+///   źródła (środek części w chwili opisania), a nie numer części, bo numery zmieniają się po
+///   zmianie progu ciszy. Należy do pozycji (playlista + nagranie), więc znika kaskadowo razem
+///   z pozycją i playlistą, a cofnięcie usunięcia pozycji przywraca opisy (kopia w historii).
+/// - Tekst po `tp_core::normalize_part_note` (1–200 znaków, bez znaków sterujących).
+/// - Tylko nowa tabela: dane schematu 3 i 1.0 (schemat 2) zostają bez zmian.
+const MIGRATION_4: &str = r#"
+CREATE TABLE part_note (
+    id       INTEGER PRIMARY KEY,
+    item_id  INTEGER NOT NULL REFERENCES playlist_item(id) ON DELETE CASCADE,
+    at_frame INTEGER NOT NULL CHECK (at_frame >= 0),
+    text     TEXT    NOT NULL CHECK (length(text) BETWEEN 1 AND 200),
+    UNIQUE (item_id, at_frame)
+) STRICT;
 "#;
 
 /// Wartość kolumny `segment_override.action` dla pominięcia pauzy.
