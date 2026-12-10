@@ -430,6 +430,8 @@ Legenda effort: **low** mechaniczne (szkielety, konfiguracja, tłumaczenia wedł
 | | Nowy wygląd według wybranej makiety, ikony i widmo ostre przy 100–200% | `ui-dev` (+ `designer` do grafik) | Opus 5.5 | high |
 | | Tłumaczenia nowych kluczy (ES/IT/FR/DE) | `translator` | Opus 5.5 | medium |
 | | Przegląd zmian 1.1 (odtwarzanie, dane, cofanie) | `reviewer` | Opus 5.5 | high |
+| | Poprawki z przeglądu 1.1 w danych (D1 import linii i list, D2 granice zakresów) | `rust-dev` | Opus 5.5 | medium |
+| | Poprawki z przeglądu 1.1 w UI (W1 usuwanie nagrania użytego w linii i listach, W2 sonda treści przy imporcie, D3, D4) | `rust-dev` | Opus 5.5 | high |
 | | Wydanie 1.1.0: build, podpis, publikacja, test aktualizacji 1.0.x → 1.1.0 | `release-eng` + autor | Opus 5.5 | medium |
 
 Od 9.12.2026 (decyzja autora) wszystkie zadania wykonuje Opus 5.5; effort według legendy.
