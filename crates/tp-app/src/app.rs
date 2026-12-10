@@ -187,6 +187,10 @@ struct OpenFile {
     overrides: Vec<PauseOverride>,
     /// Znaczniki pozycji (puste bez pozycji).
     markers: Vec<Marker>,
+    /// Opisy części pozycji (puste bez pozycji) i ich miejsca nad częściami widma
+    /// (liczone przy zmianie opisów albo części, nie co klatkę).
+    notes: Vec<tp_core::PartNote>,
+    note_labels: Vec<crate::waveform::NoteLabel>,
     data: WaveformData,
     view: WaveformState,
 }
@@ -837,6 +841,7 @@ impl TeacherPlayApp {
         });
         let overrides = self.load_overrides(item);
         let markers = self.load_markers(item);
+        let notes = self.load_notes(item);
         let schedule = Schedule::build(&segmentation, &overrides);
         self.seq = None;
         match self.player.load(&loaded.path, schedule.clone(), 0) {
@@ -851,6 +856,7 @@ impl TeacherPlayApp {
             }
         }
         let data = WaveformData::new(Arc::new(peaks), &schedule);
+        let note_labels = crate::waveform::notes::note_labels(data.segments(), &notes);
         let mut view = WaveformState::new(&data);
         self.marker_strip.cancel();
         self.split = None;
@@ -883,6 +889,8 @@ impl TeacherPlayApp {
             segmentation,
             overrides,
             markers,
+            notes,
+            note_labels,
             data,
             view,
         });
@@ -1050,6 +1058,13 @@ impl TeacherPlayApp {
         }
     }
 
+    fn load_notes(&self, item: Option<ItemId>) -> Vec<tp_core::PartNote> {
+        match (self.store.as_ref(), item) {
+            (Some(store), Some(item)) => store.part_notes(item).unwrap_or_default(),
+            _ => Vec::new(),
+        }
+    }
+
     fn load_markers(&self, item: Option<ItemId>) -> Vec<Marker> {
         match (self.store.as_ref(), item) {
             (Some(store), Some(item)) => store.markers(item).unwrap_or_default(),
@@ -1119,12 +1134,16 @@ impl TeacherPlayApp {
         });
         let overrides = self.load_overrides(item);
         let markers = self.load_markers(item);
+        let notes = self.load_notes(item);
         let file = self.file.as_mut().expect("sprawdzone wyżej");
         file.item = item;
         file.overrides = overrides;
         file.markers = markers;
         let schedule = Schedule::build(&file.segmentation, &file.overrides);
         file.data.set_schedule(&schedule);
+        // Opisy nad częściami: nowe opisy (komenda, cofnięcie) albo nowe części (próg ciszy).
+        file.note_labels = crate::waveform::notes::note_labels(file.data.segments(), &notes);
+        file.notes = notes;
         self.player.set_schedule(schedule);
         self.refresh_history();
         // Segmentacja (próg ciszy) albo znaczniki mogły się zmienić – podgląd na bieżąco.
@@ -1304,6 +1323,12 @@ impl TeacherPlayApp {
                 self.play_selection(true);
             }
             WaveformEvent::AddToDetail => self.add_selection_to_line(None, None),
+            WaveformEvent::DescribePart { start } => self.open_note_editor(start),
+            WaveformEvent::NoteSubmitted => {
+                if let Some((start, text)) = self.file.as_mut().and_then(|f| f.view.take_note()) {
+                    self.set_part_note(start, &text);
+                }
+            }
             WaveformEvent::ViewChanged => {
                 if let Some(file) = &self.file {
                     let (start_ms, visible_ms) = file.view.view.to_ms();
@@ -1313,6 +1338,42 @@ impl TeacherPlayApp {
                     };
                 }
             }
+        }
+    }
+
+    /// Pole opisu nad częścią zaczynającą się w `start` (F2, menu „Opisz część…”).
+    fn open_note_editor(&mut self, start: u64) {
+        self.focus = Focus::Waveform;
+        if let Some(file) = self.file.as_mut() {
+            let text =
+                crate::waveform::notes::note_of_part(file.data.segments(), &file.notes, start);
+            file.view.open_note_editor(start, text);
+        }
+    }
+
+    /// Zapis opisu części (pusty tekst usuwa opis) – jeden krok Ctrl+Z. Pozycja playlisty
+    /// powstaje przy pierwszym opisie nagrania (jak przy pauzach).
+    fn set_part_note(&mut self, start: u64, text: &str) {
+        let Some(file) = self.file.as_ref() else {
+            return;
+        };
+        let has_note =
+            !crate::waveform::notes::note_of_part(file.data.segments(), &file.notes, start)
+                .is_empty();
+        if file.item.is_none() && (text.trim().is_empty() || has_note) {
+            return;
+        }
+        let Some((pl, item)) = self.ensure_item() else {
+            return;
+        };
+        let notes = self.load_notes(Some(item));
+        let Some(file) = self.file.as_ref() else {
+            return;
+        };
+        if let Some(cmd) =
+            crate::waveform::notes::note_command(item, file.data.segments(), &notes, start, text)
+        {
+            self.run_command(pl, cmd);
         }
     }
 
@@ -1739,13 +1800,22 @@ impl TeacherPlayApp {
         match kind {
             PromptKind::SaveAs => {
                 let panel = self.session.files.panel.clone();
+                let source = self.playlist();
                 let Some(store) = self.store.as_mut() else {
                     return;
                 };
-                match ops::save_as(store, &panel, text) {
-                    Ok(id) => {
+                match ops::save_playlist_as(store, source, &panel, text) {
+                    Ok((id, skipped)) => {
                         self.refresh_playlists();
                         self.open_playlist(Some(id));
+                        if skipped > 0 {
+                            self.info(
+                                self.i18n.tr_args(
+                                    "detail-skipped",
+                                    &[("count", (skipped as i64).into())],
+                                ),
+                            );
+                        }
                     }
                     Err(e) => self.store_error(&e),
                 }

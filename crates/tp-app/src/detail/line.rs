@@ -23,6 +23,7 @@ use tp_i18n::I18n;
 use super::layout::{
     drop_index, frame_in, gap_at, layout_line, move_index, part_at, x_of, LineMetrics, PartSlot,
 };
+use crate::controls::icons::Icon;
 use crate::layout_view::{panel_header, HeaderAction};
 use crate::theme::{mix, Metrics, WaveformColors};
 use crate::waveform::labels::{
@@ -38,6 +39,24 @@ const MIN_GAP: f32 = 18.0;
 const EDIT_WIDTH: f32 = 64.0;
 /// Najmniejsza wysokość pasma części.
 const MIN_BAND: f32 = 24.0;
+/// Krok zmiany przerwy kółkiem myszy i strzałkami (0,1 s).
+pub const GAP_STEP_MS: u32 = 100;
+/// Najdłuższa przerwa wpisywana w linii (30 s; limit bazy jest wyższy).
+pub const GAP_EDIT_MAX_MS: u32 = 30_000;
+
+/// Przerwa po `steps` krokach [`GAP_STEP_MS`] (ujemne – krócej), w zakresie 0–30 s.
+pub fn step_gap(ms: u32, steps: i32) -> u32 {
+    let delta = i64::from(steps) * i64::from(GAP_STEP_MS);
+    (i64::from(ms) + delta).clamp(0, i64::from(GAP_EDIT_MAX_MS)) as u32
+}
+
+/// Wpisana długość przerwy (jak długość pauzy: „1,5”, „1.5 s”, „0:02”); `None`, gdy
+/// tekst jest błędny albo przerwa dłuższa niż [`GAP_EDIT_MAX_MS`].
+pub fn parse_gap(text: &str) -> Option<u32> {
+    parse_duration_input(text)
+        .ok()
+        .filter(|&ms| ms <= GAP_EDIT_MAX_MS)
+}
 
 /// Część do narysowania (dane przygotowuje wywołujący z `DetailEntry`).
 pub struct LinePart<'a> {
@@ -53,6 +72,8 @@ pub struct LinePart<'a> {
     pub color: Color32,
     /// Brak nagrania – wyszarzona, pomijana przy odtwarzaniu.
     pub missing: bool,
+    /// Opis części nagrania (uwagi 1.1 pkt 5) – na bloku, skracany „…”, pełny w podpowiedzi.
+    pub note: Option<String>,
     /// Widmo nagrania (gdy znane – cache z dysku).
     pub data: Option<&'a WaveformData>,
 }
@@ -70,8 +91,11 @@ pub enum LineEvent {
     Move { id: DetailItemId, index: usize },
     /// Menu albo Delete: usuń część.
     Remove(DetailItemId),
-    /// Nowa długość przerwy za częścią.
+    /// Nowa długość przerwy za częścią (wpisana, kółko myszy albo strzałki – każda zmiana
+    /// to jeden krok Ctrl+Z).
     SetGap { id: DetailItemId, ms: u32 },
+    /// „Zapisz fragmenty”: bieżąca linia jako nowa lista w „Zapisanych fragmentach”.
+    SaveList,
     /// „Wyczyść”.
     Clear,
     /// „Zamknij” – zwija linię (zawartość zostaje).
@@ -128,6 +152,8 @@ pub struct DetailLineView<'a> {
     pub cursor: Option<(DetailItemId, u64)>,
     /// Linia ma fokus (PLAY gra jej części).
     pub focused: bool,
+    /// Można zapisać linię jako listę fragmentów (linia niepusta, jest playlista, nie „Lekcja”).
+    pub can_save: bool,
     pub colors: &'a WaveformColors,
     pub metrics: Metrics,
     pub i18n: &'a I18n,
@@ -149,22 +175,36 @@ impl DetailLineView<'_> {
         }
         state.caches.retain(|id, _| exists(*id));
 
+        // Przyciski graficzne z podpowiedzią (uwagi autora 1.1 pkt 2).
         let actions = [
+            HeaderAction {
+                label: i18n.tr("dl-save"),
+                tip: i18n.tr("dl-save-tip"),
+                enabled: self.can_save,
+                icon: Some(Icon::Save),
+                icon_only: true,
+                ..Default::default()
+            },
             HeaderAction {
                 label: i18n.tr("detail-clear"),
                 tip: i18n.tr("detail-clear-tip"),
                 enabled: !self.parts.is_empty(),
+                icon: Some(Icon::Clear),
+                icon_only: true,
                 ..Default::default()
             },
             HeaderAction {
                 label: i18n.tr("detail-close"),
                 tip: i18n.tr("detail-close-tip"),
                 enabled: true,
+                icon: Some(Icon::Close),
+                icon_only: true,
                 ..Default::default()
             },
         ];
-        match panel_header(ui, &self.title, &actions) {
-            Some(0) => events.push(LineEvent::Clear),
+        match panel_header(ui, &self.title, &actions, i18n) {
+            Some(0) => events.push(LineEvent::SaveList),
+            Some(1) => events.push(LineEvent::Clear),
             Some(_) => events.push(LineEvent::Close),
             None => {}
         }
@@ -304,7 +344,49 @@ impl DetailLineView<'_> {
                 .map(|i| self.parts[i].id);
             state.selected = state.menu.or(state.selected);
         }
-        let hover_text = if self.parts.is_empty() {
+        // Przerwa pod kursorem: kółko myszy zmienia ją o 0,1 s (jeden krok Ctrl+Z na ząbek).
+        let hovered_gap = response
+            .hover_pos()
+            .filter(|p| cap_h > 0.0 && gap_row.contains(*p))
+            .and_then(|p| gap_at(slots, rel(p.x)))
+            .filter(|_| state.drag.is_none() && !carrying);
+        if let Some(i) = hovered_gap {
+            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+            // Ząbki kółka w tej klatce (zdarzenia, nie wygładzone przewijanie); kółko zmienia
+            // przerwę zamiast przewijać linię.
+            let wheel: f32 = ui.input_mut(|i| {
+                i.smooth_scroll_delta = egui::Vec2::ZERO;
+                i.events
+                    .iter()
+                    .map(|e| match e {
+                        egui::Event::MouseWheel { delta, .. } => delta.y + delta.x,
+                        _ => 0.0,
+                    })
+                    .sum()
+            });
+            if wheel != 0.0 {
+                let part = &self.parts[i];
+                let ms = step_gap(part.gap_ms, if wheel > 0.0 { 1 } else { -1 });
+                if ms != part.gap_ms {
+                    events.push(LineEvent::SetGap { id: part.id, ms });
+                    if let Some(ed) = state.gap_editor.as_mut().filter(|e| e.id == part.id) {
+                        ed.text = format_edit_value(u64::from(ms), self.sep());
+                        ed.initial = ed.text.clone();
+                        ed.invalid = false;
+                    }
+                }
+            }
+        }
+        let hovered_note = response
+            .hover_pos()
+            .filter(|p| band.contains(*p))
+            .and_then(|p| part_at(slots, rel(p.x)))
+            .and_then(|i| self.parts[i].note.clone());
+        let hover_text = if hovered_gap.is_some() {
+            Some(self.i18n.tr("detail-gap-tip"))
+        } else if let Some(note) = hovered_note {
+            Some(format!("{note}\n{}", self.i18n.tr("detail-hint-line")))
+        } else if self.parts.is_empty() {
             None
         } else {
             Some(self.i18n.tr("detail-hint-line"))
@@ -373,6 +455,47 @@ impl DetailLineView<'_> {
                     egui::StrokeKind::Inside,
                 );
             }
+            // Opis części na bloku: pigułka na dole pasma, tekst skracany „…”; omija
+            // pigułkę znacznika Start (zajmuje większy wolny odcinek obok niej).
+            if let Some(note) = part.note.as_deref() {
+                let h = small.size + 4.0;
+                let y0 = r.bottom() - h - 2.0;
+                let mut span = (r.left() + m.pad, r.right() - m.pad);
+                if let Some(sp) = self
+                    .start
+                    .filter(|s| s.item == part.id)
+                    .and_then(|s| {
+                        let x = x_of(slot, part.range.start, part.range.end, s.at) + rect.left();
+                        self.start_pill(&painter, r, x, &small)
+                    })
+                    .filter(|sp| sp.bottom() > y0)
+                {
+                    let left = (span.0, sp.left() - m.gap);
+                    let right = (sp.right() + m.gap, span.1);
+                    span = if left.1 - left.0 >= right.1 - right.0 {
+                        left
+                    } else {
+                        right
+                    };
+                }
+                let max_w = span.1 - span.0;
+                if max_w > 16.0 && r.height() >= h + 4.0 {
+                    let g = elided(
+                        &painter,
+                        note.to_owned(),
+                        small.clone(),
+                        c.marker_label_fg,
+                        max_w - 8.0,
+                    );
+                    let pill = Rect::from_min_size(pos2(span.0, y0), vec2(g.size().x + 8.0, h));
+                    painter.rect_filled(pill, m.pill_corner, c.marker_label_bg);
+                    painter.galley(
+                        pos2(pill.left() + 4.0, pill.center().y - g.size().y / 2.0),
+                        g,
+                        c.marker_label_fg,
+                    );
+                }
+            }
             // Podpis nad częścią: kropka w kolorze nagrania i tekst skracany „…”.
             let (x0, x1) = abs(slot);
             let captions = cap_h > 0.0;
@@ -400,14 +523,18 @@ impl DetailLineView<'_> {
             if let Some((g0, g1)) = slot.gap {
                 let editing = state.gap_editor.as_ref().is_some_and(|e| e.id == part.id);
                 if !editing && captions {
+                    // Długość w „pigułce” – widać, że można ją kliknąć i zmienić kółkiem.
                     let text = self.duration_text(u64::from(part.gap_ms), sep);
-                    let g = painter.layout_no_wrap(text, small.clone(), c.label_weak);
+                    let g = painter.layout_no_wrap(text, small.clone(), c.label);
                     let cx = rect.left() + (g0 + g1) / 2.0;
-                    painter.galley(
-                        pos2(cx - g.size().x / 2.0, gap_row.center().y - g.size().y / 2.0),
-                        g,
-                        c.label_weak,
+                    let pill = Rect::from_center_size(
+                        pos2(cx, gap_row.center().y),
+                        g.size() + vec2(2.0 * m.pad, 2.0),
                     );
+                    let hovered = hovered_gap.is_some_and(|h| self.parts[h].id == part.id);
+                    let fill = mix(c.background, c.label_weak, if hovered { 0.3 } else { 0.14 });
+                    painter.rect_filled(pill, m.pill_corner, fill);
+                    painter.galley(pill.center() - g.size() / 2.0, g, c.label);
                 }
             }
             // Znacznik Start.
@@ -437,21 +564,40 @@ impl DetailLineView<'_> {
         self.context_menu(&response, state, events);
     }
 
+    /// Pigułka „Start” w części `part` przy `x` (`None`, gdy się nie mieści).
+    fn start_pill(
+        &self,
+        painter: &egui::Painter,
+        part: Rect,
+        x: f32,
+        font: &FontId,
+    ) -> Option<Rect> {
+        let m = self.metrics;
+        let g = painter.layout_no_wrap(
+            self.i18n.tr("detail-start"),
+            font.clone(),
+            self.colors.start_marker_fg,
+        );
+        let size = g.size() + vec2(2.0 * m.pad, 2.0);
+        if size.x > part.width() - 2.0 || size.y > part.height() - 2.0 {
+            return None;
+        }
+        let left = x.clamp(part.left() + 1.0, part.right() - size.x - 1.0);
+        Some(Rect::from_min_size(pos2(left, part.top() + 1.0), size))
+    }
+
     fn paint_start(&self, painter: &egui::Painter, part: Rect, x: f32, font: &FontId) {
         let c = self.colors;
         let m = self.metrics;
         painter.vline(x, part.y_range(), Stroke::new(2.0, c.start_marker));
+        let Some(pill) = self.start_pill(painter, part, x, font) else {
+            return;
+        };
         let g = painter.layout_no_wrap(
             self.i18n.tr("detail-start"),
             font.clone(),
             c.start_marker_fg,
         );
-        let size = g.size() + vec2(2.0 * m.pad, 2.0);
-        if size.x > part.width() - 2.0 || size.y > part.height() - 2.0 {
-            return;
-        }
-        let left = x.clamp(part.left() + 1.0, part.right() - size.x - 1.0);
-        let pill = Rect::from_min_size(pos2(left, part.top() + 1.0), size);
         painter.rect_filled(pill, m.pill_corner, c.start_marker);
         painter.galley(pill.min + vec2(m.pad, 1.0), g, c.start_marker_fg);
     }
@@ -516,6 +662,26 @@ impl DetailLineView<'_> {
         if out.response.changed() {
             ed.invalid = false;
         }
+        // Strzałki ↑/↓ w polu: ±0,1 s od razu (jeden krok Ctrl+Z na naciśnięcie).
+        let (up, down) = ui.input(|i| (i.key_pressed(Key::ArrowUp), i.key_pressed(Key::ArrowDown)));
+        if (up || down) && out.response.has_focus() {
+            let base = parse_gap(&ed.text)
+                .or_else(|| parse_gap(&ed.initial))
+                .unwrap_or(0);
+            let ms = step_gap(base, if up { 1 } else { -1 });
+            ed.text = format_edit_value(u64::from(ms), self.sep());
+            ed.initial = ed.text.clone();
+            ed.invalid = false;
+            if self
+                .parts
+                .iter()
+                .find(|p| p.id == ed.id)
+                .is_some_and(|p| p.gap_ms != ms)
+            {
+                events.push(LineEvent::SetGap { id: ed.id, ms });
+            }
+            return;
+        }
         if ed.invalid {
             out.response
                 .show_tooltip_text(self.i18n.tr("detail-gap-invalid"));
@@ -532,16 +698,16 @@ impl DetailLineView<'_> {
             state.gap_editor = None;
             return;
         }
-        match parse_duration_input(&ed.text) {
-            Ok(ms) => {
+        match parse_gap(&ed.text) {
+            Some(ms) => {
                 events.push(LineEvent::SetGap { id: ed.id, ms });
                 state.gap_editor = None;
             }
-            Err(_) if enter => {
+            None if enter => {
                 ed.invalid = true;
                 out.response.request_focus();
             }
-            Err(_) => state.gap_editor = None,
+            None => state.gap_editor = None,
         }
     }
 
@@ -606,4 +772,28 @@ fn wrapped(
     let mut job = LayoutJob::single_section(text, TextFormat::simple(font, color));
     job.wrap.max_width = max_w;
     painter.layout_job(job)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn przerwa_krokami_po_0_1_s_w_zakresie_0_30_s() {
+        assert_eq!(step_gap(600, 1), 700);
+        assert_eq!(step_gap(600, -1), 500);
+        assert_eq!(step_gap(50, -1), 0);
+        assert_eq!(step_gap(0, -3), 0);
+        assert_eq!(step_gap(29_950, 1), GAP_EDIT_MAX_MS);
+        assert_eq!(step_gap(GAP_EDIT_MAX_MS, 1), GAP_EDIT_MAX_MS);
+    }
+
+    #[test]
+    fn wpisana_przerwa() {
+        assert_eq!(parse_gap("1,5"), Some(1500));
+        assert_eq!(parse_gap("0"), Some(0));
+        assert_eq!(parse_gap("30"), Some(30_000));
+        assert_eq!(parse_gap("30,1"), None);
+        assert_eq!(parse_gap("abc"), None);
+    }
 }

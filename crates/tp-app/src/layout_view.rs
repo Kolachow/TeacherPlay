@@ -221,8 +221,9 @@ pub fn banner_bar(
     let mut open = false;
     let mut events = Vec::new();
     let weak = ui.visuals().weak_text_color();
+    // „Ustawienia” jak inne przyciski: koło zębate i tekst (uwagi autora 1.1 pkt 6).
     let settings = |ui: &mut Ui| {
-        ui.add(Button::new(i18n.tr("set-open")).frame(false))
+        ui.add(settings_button(ui, &i18n.tr("set-open"), 0.0))
             .on_hover_text(i18n.tr("set-open-tip"))
             .clicked()
     };
@@ -231,7 +232,12 @@ pub fn banner_bar(
     if !banners.is_empty() && style::is_dense(ui) {
         ui.horizontal(|ui| {
             ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
-                open = settings(ui);
+                // Tu sama ikona koła zębatego (nazwa w podpowiedzi), żeby komunikaty
+                // zmieściły się obok.
+                let text = i18n.tr("set-open");
+                open =
+                    style::icon_button(ui, Icon::Settings, &text, &i18n.tr("set-open-tip"), true)
+                        .clicked();
                 ui.with_layout(Layout::top_down(Align::Min), |ui| {
                     events = update_view::show_banners(ui, banners, i18n);
                 });
@@ -282,6 +288,9 @@ pub struct HeaderAction {
     pub primary: bool,
     /// Ikona przed tekstem (SVG w rozdzielczości ekranu).
     pub icon: Option<Icon>,
+    /// Przycisk graficzny: sama ikona, `label` dla czytników ekranu i w menu ☰, `tip` po
+    /// najechaniu (uwagi autora 1.1 pkt 2).
+    pub icon_only: bool,
 }
 
 impl HeaderAction {
@@ -297,7 +306,33 @@ impl HeaderAction {
         }
     }
 
+    fn is_icon_button(&self) -> bool {
+        self.icon_only && self.icon.is_some() && !self.primary
+    }
+
+    /// Przycisk w nagłówku (graficzny albo z tekstem).
+    fn show(&self, ui: &mut Ui) -> egui::Response {
+        match self.icon.filter(|_| self.is_icon_button()) {
+            Some(icon) => style::icon_button(ui, icon, &self.label, &self.tip, self.enabled),
+            None => ui
+                .add_enabled(self.enabled, self.button(ui))
+                .on_hover_text(self.tip.as_str()),
+        }
+    }
+
+    /// Pozycja menu ☰ (z ikoną, gdy jest).
+    fn menu_item(&self) -> Button<'static> {
+        match self.icon {
+            Some(icon) => Button::image_and_text(icon.image(16.0), self.label.clone())
+                .image_tint_follows_text_color(true),
+            None => Button::new(self.label.clone()),
+        }
+    }
+
     fn width(&self, ui: &Ui) -> f32 {
+        if self.is_icon_button() {
+            return ui.spacing().interact_size.y;
+        }
         let icon = if self.icon.is_some() {
             16.0 + ui.spacing().icon_spacing
         } else {
@@ -305,6 +340,16 @@ impl HeaderAction {
         };
         button_width(ui, &self.label) + icon
     }
+}
+
+/// Przycisk „Ustawienia”: ikona koła zębatego i tekst, `min_h` – najmniejsza wysokość.
+fn settings_button(ui: &Ui, text: &str, min_h: f32) -> Button<'static> {
+    Button::image_and_text(
+        Icon::Settings.image(style::icon_side(ui).min(16.0)),
+        text.to_owned(),
+    )
+    .image_tint_follows_text_color(true)
+    .min_size(vec2(0.0, min_h))
 }
 
 /// Szerokość przycisku z tekstem (bieżąca czcionka i odstępy).
@@ -327,7 +372,14 @@ fn heading_width(ui: &Ui, text: &str) -> f32 {
 /// Nagłówek panelu: tytuł (skracany z „…”, pełny w podpowiedzi) i przyciski po prawej.
 /// Gdy przyciski nie mieszczą się obok tytułu, trafiają do menu ☰. Zwraca indeks
 /// klikniętego przycisku.
-pub fn panel_header(ui: &mut Ui, title: &str, actions: &[HeaderAction]) -> Option<usize> {
+pub fn panel_header(
+    ui: &mut Ui,
+    title: &str,
+    actions: &[HeaderAction],
+    i18n: &I18n,
+) -> Option<usize> {
+    let menu_label = i18n.tr("pnl-more");
+    let menu_label = menu_label.as_str();
     let mut clicked = None;
     let spacing = ui.spacing().item_spacing.x;
     let buttons: f32 = actions.iter().map(|a| a.width(ui) + spacing).sum();
@@ -339,19 +391,15 @@ pub fn panel_header(ui: &mut Ui, title: &str, actions: &[HeaderAction]) -> Optio
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             if inline {
                 for (i, a) in actions.iter().enumerate().rev() {
-                    if ui
-                        .add_enabled(a.enabled, a.button(ui))
-                        .on_hover_text(a.tip.as_str())
-                        .clicked()
-                    {
+                    if a.show(ui).clicked() {
                         clicked = Some(i);
                     }
                 }
             } else if !actions.is_empty() {
-                ui.menu_image_button(Icon::Menu.image(16.0), |ui| {
+                style::menu_button(ui, menu_label, |ui| {
                     for (i, a) in actions.iter().enumerate() {
                         if ui
-                            .add_enabled(a.enabled, Button::new(a.label.as_str()))
+                            .add_enabled(a.enabled, a.menu_item())
                             .on_hover_text(a.tip.as_str())
                             .clicked()
                         {
@@ -409,6 +457,8 @@ impl LessonHeader<'_> {
             + self.file.map_or(0.0, |f| heading_width(ui, f) + 12.0))
         .min(ui.available_width() * 0.6);
         let fixed_w = button_width(ui, &settings_text)
+            + style::ICON_BUTTON_ICON
+            + ui.spacing().icon_spacing
             + self
                 .time
                 .as_deref()
@@ -420,7 +470,7 @@ impl LessonHeader<'_> {
             ui.set_min_height(row_h);
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if ui
-                    .add(Button::new(settings_text.as_str()).min_size(vec2(0.0, row_h)))
+                    .add(settings_button(ui, &settings_text, row_h))
                     .on_hover_text(i18n.tr("set-open-tip"))
                     .clicked()
                 {
@@ -447,7 +497,7 @@ impl LessonHeader<'_> {
                         ui.available_width()
                     };
                     let menu = Button::image_and_text(
-                        Icon::Menu.image(20.0),
+                        Icon::Menu.image(20.0).tint(style::surface(ui.ctx()).accent),
                         RichText::new(format!("{}  ▼", self.list)).heading(),
                     )
                     .truncate()

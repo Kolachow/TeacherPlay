@@ -72,8 +72,9 @@ impl FilesPanel<'_> {
             // Napis ma już „+” (klucz `pnl-add`), więc bez ikony.
             primary: true,
             icon: None,
+            icon_only: false,
         };
-        if panel_header(ui, &i18n.tr("pnl-files-title"), &[add]).is_some() {
+        if panel_header(ui, &i18n.tr("pnl-files-title"), &[add], i18n).is_some() {
             events.push(FilesEvent::Add);
         }
         if self.rows.is_empty() {
@@ -250,61 +251,46 @@ impl PlaylistsPanel<'_> {
             .open
             .and_then(|id| self.rows.iter().find(|p| p.id == id))
             .filter(|p| p.item_count > 0);
+        // Przyciski graficzne z podpowiedzią (uwagi autora 1.1 pkt 2); gdy nie mieszczą się
+        // obok tytułu, trafiają do menu ☰.
         let save_as = HeaderAction {
             label: i18n.tr("pnl-save-as"),
             tip: i18n.tr("pnl-save-as-tip"),
             enabled: !self.busy && self.has_files,
+            icon: Some(Icon::SaveAs),
+            icon_only: true,
             ..Default::default()
         };
         let import = HeaderAction {
             label: i18n.tr("pnl-import"),
             tip: i18n.tr("pnl-import-tip"),
             enabled: !self.busy,
+            icon: Some(Icon::Import),
+            icon_only: true,
             ..Default::default()
         };
         let export = HeaderAction {
             label: i18n.tr("pnl-export"),
             tip: i18n.tr("pnl-export-tip"),
             enabled: !self.busy && exportable.is_some(),
+            icon: Some(Icon::Export),
+            icon_only: true,
             ..Default::default()
         };
-        let push = |events: &mut Vec<PlaylistsEvent>, i: usize| match i {
-            0 => events.push(PlaylistsEvent::SaveAs),
-            1 => events.push(PlaylistsEvent::Import),
-            _ => {
+        let header = [save_as, import, export];
+        match panel_header(ui, &i18n.tr("pnl-playlists-title"), &header, i18n) {
+            Some(0) => events.push(PlaylistsEvent::SaveAs),
+            Some(1) => events.push(PlaylistsEvent::Import),
+            Some(_) => {
                 if let Some(p) = exportable {
                     events.push(PlaylistsEvent::Export(p.id));
                 }
             }
-        };
-        // Wysokość stopki (Importuj/Eksportuj) z poprzedniej klatki – zawija się przy
-        // wąskim panelu i długich tekstach.
-        let footer_id = ui.scope_id().with("tp-playlists-footer");
-        let row_h = ui.spacing().interact_size.y + ui.spacing().item_spacing.y;
-        let footer_h: f32 = ui
-            .ctx()
-            .data(|d| d.get_temp(footer_id))
-            .unwrap_or(row_h + 8.0);
-        // Za mało miejsca na nagłówek, stopkę i dwa wiersze listy: wszystkie przyciski
-        // w menu nagłówka, bez stopki.
-        let compact = ui.available_height() < 2.0 * row_h + footer_h + 2.0 * row_h + 8.0;
-        let header: Vec<HeaderAction> = if compact {
-            vec![save_as, import.clone(), export.clone()]
-        } else {
-            vec![save_as]
-        };
-        if let Some(i) = panel_header(ui, &i18n.tr("pnl-playlists-title"), &header) {
-            push(&mut events, i);
+            None => {}
         }
-        let list_h = if compact {
-            ui.available_height()
-        } else {
-            (ui.available_height() - footer_h).max(0.0)
-        };
         egui::ScrollArea::vertical()
             .auto_shrink([false, false])
             .min_scrolled_height(0.0)
-            .max_height(list_h)
             .show(ui, |ui| {
                 if self.rows.is_empty() {
                     ui.weak(i18n.tr("pnl-playlists-empty"));
@@ -313,26 +299,6 @@ impl PlaylistsPanel<'_> {
                     self.row(ui, index, row, &mut events);
                 }
             });
-        if !compact {
-            let top = ui.cursor().top();
-            ui.separator();
-            ui.horizontal_wrapped(|ui| {
-                for (i, a) in [(1, import), (2, export)] {
-                    if ui
-                        .add_enabled(a.enabled, egui::Button::new(a.label))
-                        .on_hover_text(a.tip)
-                        .clicked()
-                    {
-                        push(&mut events, i);
-                    }
-                }
-            });
-            let h = ui.cursor().top() - top;
-            if (h - footer_h).abs() > 0.5 {
-                ui.ctx().data_mut(|d| d.insert_temp(footer_id, h));
-                ui.ctx().request_repaint();
-            }
-        }
         events
     }
 
@@ -457,7 +423,8 @@ impl PlaylistsPanel<'_> {
 /// Do czego służy okno z polem tekstowym.
 #[derive(Clone, Debug, PartialEq)]
 pub enum PromptKind {
-    /// „Zapisz jako…” – nowa playlista z bieżącej listy plików.
+    /// „Zapisz jako…” – kopia bieżącej playlisty (pliki, zmiany pauz, opisy części, linia
+    /// szczegółowa, zapisane listy) pod nową nazwą.
     SaveAs,
     /// „Wyślij do playlisty → Nowa…”.
     NewPlaylistFor(FileRef),
@@ -543,6 +510,14 @@ pub fn remove_confirm_key(warnings: &RemovalWarnings) -> &'static str {
     }
 }
 
+/// Podpowiedź w pustym polu nazwy (nowa playlista).
+pub fn prompt_hint_key(kind: &PromptKind) -> Option<&'static str> {
+    match kind {
+        PromptKind::SaveAs | PromptKind::NewPlaylistFor(_) => Some("pnl-dlg-saveas-hint"),
+        _ => None,
+    }
+}
+
 /// Rysuje okno (modalne w sensie logiki: skróty klawiszowe są wtedy wyłączone).
 pub fn show_dialog(ctx: &egui::Context, dialog: &mut Dialog, i18n: &I18n) -> DialogResult {
     let escape = ctx.input(|i| i.key_pressed(egui::Key::Escape));
@@ -579,11 +554,19 @@ pub fn show_dialog(ctx: &egui::Context, dialog: &mut Dialog, i18n: &I18n) -> Dia
                     if matches!(kind, PromptKind::RenameFile(_)) {
                         ui.weak(i18n.tr("pnl-dlg-rename-file-hint"));
                     }
-                    let edit = ui.add(
-                        egui::TextEdit::singleline(text)
-                            .desired_width(f32::INFINITY)
-                            .char_limit(tp_store::MAX_PLAYLIST_NAME_CHARS),
-                    );
+                    // Stała ramka (także z fokusem) i podpowiedź, która znika po pierwszym
+                    // znaku i nie da się jej zaznaczyć (uwagi autora 1.1 pkt 1).
+                    let edit_id = ui.make_persistent_id("tp-prompt-edit");
+                    let focused = ui.memory(|m| m.has_focus(edit_id));
+                    let mut te = egui::TextEdit::singleline(text)
+                        .id(edit_id)
+                        .frame(style::text_field_frame(ui, focused))
+                        .desired_width(f32::INFINITY)
+                        .char_limit(tp_store::MAX_PLAYLIST_NAME_CHARS);
+                    if let Some(hint) = prompt_hint_key(kind) {
+                        te = te.hint_text(i18n.tr(hint));
+                    }
+                    let edit = ui.add(te);
                     if *just_opened {
                         edit.request_focus();
                         *just_opened = false;

@@ -22,6 +22,7 @@
 
 pub mod edit;
 pub mod labels;
+pub mod notes;
 pub mod ruler;
 pub mod segments;
 pub mod selection;
@@ -42,6 +43,7 @@ use labels::{
     format_duration, format_edit_value, hit_test_labels, layout_labels, parse_duration_input,
     pill_rect, DurationText, LabelHit, LabelMetrics, LabelPart, LabelRequest, LabelSlot,
 };
+pub use notes::NoteLabel;
 pub use segments::{DisplaySegment, SegmentState, WaveformData};
 pub use selection::{ClickKind, Selection};
 pub use view::TimeView;
@@ -80,6 +82,9 @@ const MIN_PAUSE_LABEL_SPACE: f32 = 4.0;
 const SKIP_SLOP: f32 = 3.0;
 /// Szerokość pola edycji długości pauzy.
 const EDIT_WIDTH: f32 = 64.0;
+/// Szerokość pola opisu części (szerokość części, ale nie mniej i nie więcej niż tyle).
+const NOTE_EDIT_MIN: f32 = 200.0;
+const NOTE_EDIT_MAX: f32 = 360.0;
 /// Po przybliżeniu (Ctrl+kółko) widok nie goni kursora przez tyle sekund; ręczne
 /// przewinięcie wyłącza podążanie do PLAY albo przewinięcia ([`WaveformState::resume_follow`]).
 const FOLLOW_PAUSE_SECS: f64 = 3.0;
@@ -131,6 +136,19 @@ pub enum WaveformEvent {
     AddToDetail,
     /// Zmienił się zoom lub przewinięcie (do zapisu w `session_state`: [`TimeView::to_ms`]).
     ViewChanged,
+    /// Menu „Opisz część…” na części zaczynającej się w `start` (ramka źródła): wywołujący
+    /// otwiera pole opisu ([`WaveformState::open_note_editor`]) z bieżącym tekstem.
+    DescribePart { start: u64 },
+    /// Enter (albo klik obok) w polu opisu: tekst do zapisu w [`WaveformState::take_note`].
+    NoteSubmitted,
+}
+
+/// Pole opisu części nad widmem.
+struct NoteEditor {
+    /// Początek opisywanej części (ramka źródła).
+    start: u64,
+    text: String,
+    just_opened: bool,
 }
 
 /// Wynik jednej klatki widgetu.
@@ -176,6 +194,9 @@ pub struct WaveformState {
     ruler_frame: Option<u64>,
     /// Przeciąganie uchwytu suwaka: odległość wskaźnika od lewego brzegu uchwytu.
     scroll_grab: Option<f32>,
+    note_editor: Option<NoteEditor>,
+    /// Zatwierdzony opis: (początek części, tekst) – odbiera wywołujący.
+    submitted_note: Option<(u64, String)>,
 }
 
 impl WaveformState {
@@ -191,7 +212,29 @@ impl WaveformState {
             carrying: false,
             ruler_frame: None,
             scroll_grab: None,
+            note_editor: None,
+            submitted_note: None,
         }
+    }
+
+    /// Otwiera pole opisu nad częścią zaczynającą się w `start` (F2, „Opisz część…”).
+    pub fn open_note_editor(&mut self, start: u64, text: String) {
+        self.editor = None;
+        self.note_editor = Some(NoteEditor {
+            start,
+            text,
+            just_opened: true,
+        });
+    }
+
+    /// Trwa wpisywanie opisu części.
+    pub fn is_editing_note(&self) -> bool {
+        self.note_editor.is_some()
+    }
+
+    /// Opis zatwierdzony w polu ([`WaveformEvent::NoteSubmitted`]): (początek części, tekst).
+    pub fn take_note(&mut self) -> Option<(u64, String)> {
+        self.submitted_note.take()
     }
 
     /// Widok znów podąża za kursorem (PLAY, przewinięcie odtwarzania, klik na linijce).
@@ -207,12 +250,14 @@ impl WaveformState {
 
     /// Trwa wpisywanie długości pauzy (skróty klawiszowe nie powinny działać).
     pub fn is_editing(&self) -> bool {
-        self.editor.is_some()
+        self.editor.is_some() || self.note_editor.is_some()
     }
 
-    /// Zamyka pole edycji bez zapisu (np. po zmianie pliku albo progu ciszy).
+    /// Zamyka pola edycji (długość pauzy, opis części) bez zapisu (np. po zmianie pliku
+    /// albo progu ciszy).
     pub fn cancel_edit(&mut self) {
         self.editor = None;
+        self.note_editor = None;
     }
 
     /// Przybliża względem środka widoku (Ctrl+=).
@@ -234,6 +279,7 @@ pub struct Waveform<'a> {
     cursor: Option<u64>,
     playing: bool,
     markers: &'a [MarkerTick],
+    notes: &'a [NoteLabel],
     part_preview: &'a [PartPreviewTick],
     highlight: Option<(u64, u64)>,
     height: Option<f32>,
@@ -252,6 +298,7 @@ impl<'a> Waveform<'a> {
             cursor: None,
             playing: false,
             markers: &[],
+            notes: &[],
             part_preview: &[],
             highlight: None,
             height: None,
@@ -290,6 +337,13 @@ impl<'a> Waveform<'a> {
     /// Znaczniki jako cienkie kreski na widmie.
     pub fn markers(mut self, markers: &'a [MarkerTick]) -> Self {
         self.markers = markers;
+        self
+    }
+
+    /// Opisy części: pigułka nad częścią (u góry przebiegu), tekst skracany „…”, pełny
+    /// w podpowiedzi; przewija się i przybliża razem z widmem.
+    pub fn notes(mut self, notes: &'a [NoteLabel]) -> Self {
+        self.notes = notes;
         self
     }
 
@@ -334,6 +388,7 @@ impl<'a> Waveform<'a> {
         }
         if !self.editable {
             state.editor = None;
+            state.note_editor = None;
             state.context_segment = None;
         }
         let label_row_height = LABEL_ROW_HEIGHT * self.label_scale;
@@ -436,7 +491,17 @@ impl<'a> Waveform<'a> {
             .filter(|h| self.editable && data.segments()[h.index].is_pause());
 
         self.handle_clicks(ui, state, &response, wave, label_row, &slots, &mut events);
-        let response = self.hover_feedback(ui, response, hover_hit, wave);
+        let note_rects = self.note_rects(ui, state, wave);
+        let hover_note = response
+            .hover_pos()
+            .and_then(|p| note_rects.iter().find(|(_, r)| r.contains(p)))
+            .map(|(i, _)| self.notes[*i].text.clone());
+        let response = match hover_note {
+            Some(text) if hover_hit.is_none() && !response.dragged() => {
+                response.on_hover_text(text)
+            }
+            _ => self.hover_feedback(ui, response, hover_hit, wave),
+        };
 
         // Rysowanie.
         if let Some(r) = &scroll_response {
@@ -445,11 +510,20 @@ impl<'a> Waveform<'a> {
         let painter = ui.painter_at(rect);
         self.paint_ruler(ui, state, &painter, ruler, &ruler_response);
         let selected = state.selection.indices(data.segments());
-        self.paint_wave(ui, state, &painter, wave, vis.clone(), &selected);
+        self.paint_wave(
+            ui,
+            state,
+            &painter,
+            wave,
+            vis.clone(),
+            &selected,
+            &note_rects,
+        );
         self.paint_labels(
             &painter, state, label_row, &requests, &slots, &galleys, hover_hit, &selected,
         );
         self.pause_editor(ui, state, rect, label_row, &mut events);
+        self.note_editor(ui, state, wave, &mut events);
         self.context_menu(&response, state, &mut events);
 
         WaveformOutput { response, events }
@@ -803,6 +877,7 @@ impl<'a> Waveform<'a> {
         response.on_hover_text_at_pointer(text)
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn paint_wave(
         &self,
         ui: &Ui,
@@ -811,6 +886,7 @@ impl<'a> Waveform<'a> {
         wave: Rect,
         vis: std::ops::Range<usize>,
         selected: &[usize],
+        note_rects: &[(usize, Rect)],
     ) {
         let c = self.colors;
         let data = self.data;
@@ -905,6 +981,7 @@ impl<'a> Waveform<'a> {
                 );
             }
         }
+        self.paint_notes(ui, painter, note_rects);
         if let Some(cur) = self.cursor {
             let f = cur as f64;
             if f >= v.start() && f <= v.end() {
@@ -913,6 +990,121 @@ impl<'a> Waveform<'a> {
                 // Główka kursora u góry przebiegu (makieta A).
                 painter.circle_filled(pos2(x, wave.top() + 4.0), 4.0, c.cursor);
             }
+        }
+    }
+
+    /// Wysokość pigułki opisu części.
+    fn note_height(ui: &Ui) -> f32 {
+        ui.text_style_height(&TextStyle::Small) + 4.0
+    }
+
+    /// Miejsca opisów w bieżącym widoku (bez opisów w podglądzie auto-podziału – jego
+    /// etykiety stoją w tym samym miejscu – i pod otwartym polem opisu).
+    fn note_rects(&self, ui: &Ui, state: &WaveformState, wave: Rect) -> Vec<(usize, Rect)> {
+        if !self.part_preview.is_empty() || self.notes.is_empty() {
+            return Vec::new();
+        }
+        let editing = state.note_editor.as_ref().map(|e| e.start);
+        notes::note_rects(self.notes, &state.view, wave, Self::note_height(ui))
+            .into_iter()
+            .filter(|(i, _)| Some(self.notes[*i].start) != editing)
+            .collect()
+    }
+
+    /// Pigułki opisów: tło i obrys etykiet znaczników z motywu, tekst skracany „…”.
+    fn paint_notes(&self, ui: &Ui, painter: &egui::Painter, rects: &[(usize, Rect)]) {
+        let c = self.colors;
+        let font = TextStyle::Small.resolve(ui.style());
+        for (i, r) in rects {
+            let mut job = egui::text::LayoutJob::single_section(
+                self.notes[*i].text.clone(),
+                egui::TextFormat::simple(font.clone(), c.marker_label_fg),
+            );
+            job.wrap.max_width = (r.width() - 8.0).max(1.0);
+            job.wrap.max_rows = 1;
+            job.wrap.break_anywhere = true;
+            let galley = painter.layout_job(job);
+            let pill = Rect::from_min_size(r.min, vec2(galley.size().x + 8.0, r.height()));
+            painter.rect_filled(pill, self.metrics.pill_corner, c.marker_label_bg);
+            painter.rect_stroke(
+                pill,
+                self.metrics.pill_corner,
+                Stroke::new(1.0, c.marker),
+                egui::StrokeKind::Inside,
+            );
+            painter.galley(
+                pos2(pill.left() + 4.0, pill.center().y - galley.size().y / 2.0),
+                galley,
+                c.marker_label_fg,
+            );
+        }
+    }
+
+    /// Pole opisu nad częścią: Enter (albo klik obok) zatwierdza, Esc anuluje, pusty tekst
+    /// usuwa opis (decyduje komenda `part_note`).
+    fn note_editor(
+        &self,
+        ui: &mut Ui,
+        state: &mut WaveformState,
+        wave: Rect,
+        events: &mut Vec<WaveformEvent>,
+    ) {
+        let Some(ed) = state.note_editor.as_mut() else {
+            return;
+        };
+        let Some(seg) = self
+            .data
+            .segment_index_starting_at(ed.start)
+            .map(|i| self.data.segments()[i])
+            .filter(|s| !s.is_pause())
+        else {
+            state.note_editor = None;
+            return;
+        };
+        let v = &state.view;
+        let x0 = v
+            .frame_to_x(seg.source.start as f64, wave.left(), wave.width())
+            .max(wave.left());
+        let x1 = v
+            .frame_to_x(seg.source.end as f64, wave.left(), wave.width())
+            .min(wave.right());
+        let width = (x1 - x0)
+            .clamp(NOTE_EDIT_MIN, NOTE_EDIT_MAX)
+            .min(wave.width());
+        let left = ((x0 + x1 - width) / 2.0).clamp(wave.left(), wave.right() - width);
+        let height = ui.spacing().interact_size.y;
+        let edit_rect = Rect::from_min_size(
+            pos2(left, wave.top() + notes::NOTE_INSET),
+            vec2(width, height),
+        );
+        let id = ui.scope_id().with("tp-wf-note-edit");
+        let focused = ui.memory(|m| m.has_focus(id));
+        let te = egui::TextEdit::singleline(&mut ed.text)
+            .id(id)
+            .frame(crate::style::text_field_frame(ui, focused))
+            .hint_text(self.i18n.tr("wf-note-hint"))
+            .char_limit(tp_core::notes::MAX_PART_NOTE_CHARS)
+            .desired_width(width - 12.0);
+        let out = ui
+            .scope_builder(UiBuilder::new().max_rect(edit_rect), |ui| te.show(ui))
+            .inner;
+        if ed.just_opened {
+            ed.just_opened = false;
+            out.response.request_focus();
+            let mut st = out.state;
+            st.cursor
+                .set_char_range(Some(egui::text::CCursorRange::select_all_str(&ed.text)));
+            st.store(ui.ctx(), id);
+            return;
+        }
+        if ui.input(|i| i.key_pressed(Key::Escape)) {
+            state.note_editor = None;
+            return;
+        }
+        if out.response.lost_focus() {
+            let ed = state.note_editor.take().expect("pole opisu otwarte");
+            state.submitted_note = Some((ed.start, ed.text));
+            events.push(WaveformEvent::NoteSubmitted);
         }
     }
 
@@ -1153,6 +1345,11 @@ impl<'a> Waveform<'a> {
         let i18n = self.i18n;
         let sep = self.sep();
         response.context_menu(|ui| {
+            if !seg.is_pause() && ui.button(i18n.tr("wf-menu-describe")).clicked() {
+                events.push(WaveformEvent::DescribePart {
+                    start: seg.source.start,
+                });
+            }
             if seg.is_pause() {
                 if seg.state == SegmentState::PauseSkipped {
                     if ui.button(i18n.tr("wf-menu-unskip")).clicked() {

@@ -243,6 +243,8 @@ fn line_parts<'a>(i18n: &I18n, theme: &'a Theme) -> Vec<LinePart<'a>> {
                 gap_ms: if i == 1 { 0 } else { 600 },
                 color: palette[i % palette.len()],
                 missing,
+                // Opis części na bloku (długi – skracany „…”).
+                note: (i == 0).then(|| "Dialog w sklepie: pytanie o cenę i odpowiedź".into()),
                 data: None,
             }
         })
@@ -418,6 +420,7 @@ fn draw_layout(
                 }),
                 cursor: Some((DetailItemId(4), 96_000)),
                 focused: true,
+                can_save: true,
                 colors: &theme.waveform,
                 metrics: theme.metrics,
                 i18n,
@@ -431,7 +434,7 @@ fn draw_layout(
                 enabled: true,
                 ..Default::default()
             };
-            layout_view::panel_header(ui, &line_title, &[show]);
+            layout_view::panel_header(ui, &line_title, &[show], i18n);
         }
         Region::Controls => {
             bar.show(ui);
@@ -518,30 +521,60 @@ fn przyciski_lekcji_min_48() {
     }
 }
 
-#[test]
-fn ustawienia_mieszcza_sie_w_oknie() {
-    let keymap = Keymap::default();
-    let updates = UpdateSettings {
+fn settings_updates() -> UpdateSettings {
+    UpdateSettings {
         managed: true,
         version: "1.2.0".into(),
         auto: true,
         auto_locked: true,
         roll_back_to: Some("1.1.0".into()),
         restart_ready: true,
-        // Najdłuższy wynik „Sprawdź aktualizacje teraz”; sekcja „O programie” (logo,
-        // odnośniki) jest zawsze na końcu okna.
+        // Najdłuższy wynik „Sprawdź aktualizacje teraz”.
         check: Some(CheckStatus::Available {
             version: "1.3.0".into(),
             reason: tp_update::BlockReason::PinnedByAdmin,
         }),
-    };
+    }
+}
+
+/// Okno 1280×720 px przy 100/150/200% (punkty egui = piksele / skala), nie mniejsze niż
+/// najmniejsze okno programu ([`MIN_WINDOW`] – przy 200% okno ma co najmniej 800 px wysokości).
+fn settings_screens() -> Vec<(String, Vec2Ppp)> {
+    [1.0f32, 1.5, 2.0]
+        .into_iter()
+        .map(|ppp| {
+            (
+                format!("1280x720@{}%", (ppp * 100.0) as u32),
+                Vec2Ppp {
+                    size: vec2(
+                        (1280.0 / ppp).max(MIN_WINDOW[0]),
+                        (720.0 / ppp).max(MIN_WINDOW[1]),
+                    ),
+                    ppp,
+                },
+            )
+        })
+        .collect()
+}
+
+/// Uwagi autora 1.1 pkt 6: po otwarciu Ustawień wszystkie ustawienia są widoczne naraz –
+/// bez przewijania i zwijania – przy oknie od 1280×720 px i 100/150/200%, w 6 językach;
+/// nic nie nachodzi i okno mieści się na ekranie. Przy mniejszym oknie (1300×850 px przy
+/// 200% i okno minimalne) okno mieści się na ekranie, a treść może się przewijać.
+#[test]
+fn ustawienia_mieszcza_sie_w_oknie() {
+    let keymap = Keymap::default();
+    let updates = settings_updates();
     let mut failures = Vec::new();
+    let all_screens = settings_screens()
+        .into_iter()
+        .map(|s| (s, true))
+        .chain(screens().into_iter().map(|s| (s, false)));
     for lang in Language::ALL {
-        for (name, screen) in screens() {
+        for ((name, screen), must_fit) in all_screens.clone() {
             let (ctx, i18n) = context(lang);
             let mut win = SettingsWindow::default();
             win.toggle();
-            win.expand_remote_keys();
             let theme = Theme::base();
             let controls = ControlSettings {
                 keymap: &keymap,
@@ -561,7 +594,7 @@ fn ustawienia_mieszcza_sie_w_oknie() {
             for p in check_shapes(&shapes, area) {
                 failures.push(format!("{lang:?} {name}: {p}"));
             }
-            // Okno w całości na ekranie (treść przewijana).
+            // Okno w całości na ekranie.
             let bounds = shapes
                 .iter()
                 .filter(|s| s.clip_rect.is_finite())
@@ -570,6 +603,83 @@ fn ustawienia_mieszcza_sie_w_oknie() {
                 .fold(Rect::NOTHING, |a, b| a.union(b));
             if !area.expand(1.0).contains_rect(bounds) {
                 failures.push(format!("{lang:?} {name}: okno poza ekranem {bounds:?}"));
+            }
+            if !must_fit {
+                continue;
+            }
+            // Każde ustawienie widoczne w całości (bez przewijania): początek każdego
+            // tekstu w wierszu, który nie jest ucięty przez obszar przewijania.
+            let mut texts = Vec::new();
+            let mut boxes = Vec::new();
+            for s in &shapes {
+                flatten(&s.shape, s.clip_rect, &mut texts, &mut boxes);
+            }
+            let visible: Vec<&TextBox> = texts
+                .iter()
+                .filter(|t| t.clip.expand(0.5).contains_rect(t.rect))
+                .collect();
+            let needed = [
+                i18n.tr("set-appearance"),
+                i18n.tr("set-layout"),
+                i18n.tr("set-mode"),
+                i18n.tr("set-theme"),
+                i18n.tr("set-language"),
+                i18n.tr("set-controls"),
+                i18n.tr("set-jump"),
+                i18n.tr("set-remote-edit"),
+                i18n.tr("set-updates"),
+                i18n.tr_args("set-version", &[("version", "1.2.0".into())]),
+                i18n.tr("upd-check-now"),
+                i18n.tr("set-auto-update"),
+                i18n.tr_args("set-roll-back", &[("version", "1.1.0".into())]),
+                i18n.tr("upd-restart"),
+                i18n.tr("about-title"),
+                i18n.tr("about-license-text"),
+                i18n.tr("about-notices"),
+                i18n.tr("about-repository"),
+            ];
+            for n in needed {
+                let head: String = n.chars().filter(|c| !c.is_whitespace()).take(8).collect();
+                let found = visible.iter().any(|t| {
+                    let row: String = t.text.chars().filter(|c| !c.is_whitespace()).collect();
+                    row.starts_with(&head)
+                });
+                if !found {
+                    failures.push(format!(
+                        "{lang:?} {name}: niewidoczne bez przewijania: {n:?}"
+                    ));
+                }
+            }
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "{} problemów:\n{}",
+        failures.join("\n").lines().count(),
+        failures.join("\n")
+    );
+}
+
+/// Okno „Klawisze pilota” (z Ustawień): tabela 25 akcji bez nakładania, na ekranie.
+#[test]
+fn klawisze_pilota_bez_nakladania() {
+    let keymap = Keymap::default();
+    let mut failures = Vec::new();
+    for lang in Language::ALL {
+        for (name, screen) in screens() {
+            let (ctx, i18n) = context(lang);
+            let mut win = SettingsWindow::default();
+            win.expand_remote_keys();
+            let controls = ControlSettings {
+                keymap: &keymap,
+                jump_base: JumpBase::default(),
+            };
+            let shapes = render(&ctx, screen, |ui| {
+                let mut events = Vec::new();
+                win.show_remote_keys(ui.ctx(), &i18n, &controls, &mut events);
+            });
+            for p in check_shapes(&shapes, screen_rect(screen)) {
+                failures.push(format!("{lang:?} {name}: {p}"));
             }
         }
     }

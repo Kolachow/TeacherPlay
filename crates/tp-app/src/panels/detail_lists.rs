@@ -1,5 +1,6 @@
 //! Panel „Zapisane fragmenty” (PLAN.md §13): nazwane kopie linii szczegółowej otwartej
-//! playlisty. Przycisk „Zapisz” zapisuje bieżącą linię, dwuklik wczytuje listę do linii,
+//! playlisty. Zapis bieżącej linii – przycisk przy linii szczegółowej; tu przycisk
+//! „Otwórz” i dwuklik wczytują listę do linii,
 //! menu: zmień nazwę (też F2), zastąp bieżącymi fragmentami, w górę/w dół, usuń; kolejność
 //! także przeciąganiem. Każda zmiana to jedna komenda (`Command::detail_list_*`).
 //!
@@ -12,6 +13,7 @@ use eframe::egui::{self, pos2, vec2, Rect, Sense, Stroke, TextStyle, Ui};
 use tp_i18n::I18n;
 use tp_store::{DetailListId, DetailListRecord};
 
+use crate::controls::icons::Icon;
 use crate::detail::layout::move_index;
 use crate::layout_view::{panel_header, HeaderAction};
 use crate::theme::Metrics;
@@ -38,11 +40,12 @@ impl DetailListRow {
 /// Co zrobił użytkownik w panelu.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DetailListsEvent {
-    /// „Zapisz”: bieżąca linia jako nowa lista (nazwa domyślna „Fragmenty N”).
+    /// „Zapisz” (przycisk przy linii szczegółowej): bieżąca linia jako nowa lista (nazwa
+    /// domyślna „Fragmenty N”).
     Save,
     /// Klik: zaznacz wiersz (F2 i Delete działają na nim).
     Select(DetailListId),
-    /// Dwuklik albo menu „Wczytaj”: lista zastępuje linię szczegółową.
+    /// Dwuklik, „Otwórz” albo menu „Wczytaj”: lista zastępuje linię szczegółową.
     Load(DetailListId),
     /// Menu „Odtwórz”: wczytaj i odtwórz od początku.
     Play(DetailListId),
@@ -62,7 +65,7 @@ pub enum DetailListsEvent {
 pub struct DetailListsPanel<'a> {
     pub rows: &'a [DetailListRow],
     pub selected: Option<DetailListId>,
-    /// Linia szczegółowa nie jest pusta (włącza „Zapisz” i „Zastąp…”).
+    /// Linia szczegółowa nie jest pusta (włącza „Zastąp…”).
     pub can_save: bool,
     /// Zmiany list dozwolone (nie w „Lekcji”).
     pub editable: bool,
@@ -75,19 +78,21 @@ impl DetailListsPanel<'_> {
     pub fn show(&self, ui: &mut Ui) -> Vec<DetailListsEvent> {
         let i18n = self.i18n;
         let mut events = Vec::new();
-        let save = HeaderAction {
-            label: i18n.tr("dl-save"),
-            tip: i18n.tr("dl-save-tip"),
-            enabled: self.editable && self.can_save && !self.busy,
+        // Jedyny przycisk panelu (uwagi autora 1.1 pkt 2): „Otwórz” zaznaczoną listę.
+        // Zapis jest przy linii szczegółowej; zmiana nazwy, usuwanie, zastępowanie i
+        // kolejność – w menu pod prawym przyciskiem i na skrótach.
+        let open = HeaderAction {
+            label: i18n.tr("dl-open"),
+            tip: i18n.tr("dl-open-tip"),
+            enabled: self.selected.is_some() && !self.busy,
+            icon: Some(Icon::Open),
+            icon_only: true,
             ..Default::default()
         };
-        let actions = if self.editable {
-            vec![save]
-        } else {
-            Vec::new()
-        };
-        if panel_header(ui, &i18n.tr("dl-title"), &actions).is_some() {
-            events.push(DetailListsEvent::Save);
+        if panel_header(ui, &i18n.tr("dl-title"), &[open], i18n).is_some() {
+            if let Some(id) = self.selected {
+                events.push(DetailListsEvent::Load(id));
+            }
         }
         let drag_id = ui.scope_id().with("tp-detail-lists-drag");
         egui::ScrollArea::vertical()

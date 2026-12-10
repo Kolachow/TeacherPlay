@@ -115,25 +115,28 @@ pub struct SettingsWindow {
     /// Akcja, dla której czekamy na klawisz pilota.
     capturing: Option<Action>,
     conflict: Option<Conflict>,
-    /// Jednorazowo rozwiń „Klawisze pilota” (np. test układu).
+    /// Jednorazowo otwórz okno „Klawisze pilota” (np. test układu).
     expand_remote: Option<bool>,
+    /// Okno „Klawisze pilota” otwarte.
+    remote_open: bool,
 }
 
 impl SettingsWindow {
     pub fn toggle(&mut self) {
         self.open = !self.open;
+        self.remote_open = false;
         self.capturing = None;
         self.conflict = None;
     }
 
-    /// Rozwija sekcję „Klawisze pilota” przy następnym rysowaniu.
+    /// Otwiera okno „Klawisze pilota” przy następnym rysowaniu.
     pub fn expand_remote_keys(&mut self) {
         self.expand_remote = Some(true);
     }
 
     /// Okno czeka na klawisz pilota – skróty programu są wtedy wyłączone.
     pub fn is_capturing(&self) -> bool {
-        self.open && (self.capturing.is_some() || self.conflict.is_some())
+        self.open && self.remote_open && (self.capturing.is_some() || self.conflict.is_some())
     }
 
     /// Klawisz naciśnięty przy przypisywaniu (zdarzenie usuwane z wejścia). Konflikt
@@ -170,6 +173,11 @@ impl SettingsWindow {
     }
 
     /// Rysuje okno (gdy otwarte). `layout`, `theme` = bieżące ustawienia.
+    ///
+    /// Układ makiety A (uwagi autora 1.1 pkt 6): karty w siatce 3 kolumn (2 i 1 przy
+    /// wąskim oknie), wszystkie ustawienia widoczne naraz – bez zwijanych sekcji i, od okna
+    /// 1280×720 px przy 100–200%, bez przewijania. Tabela klawiszy pilota (25 akcji) ma
+    /// własne okno otwierane przyciskiem „Klawisze pilota…”.
     pub fn show(
         &mut self,
         ctx: &egui::Context,
@@ -181,100 +189,418 @@ impl SettingsWindow {
     ) -> Vec<SettingsEvent> {
         let mut events = Vec::new();
         if !self.open {
+            self.remote_open = false;
             return events;
         }
         self.capture(ctx, controls.keymap, &mut events);
-        let mut state = (self.capturing, self.conflict);
-        let expand = self.expand_remote.take();
-        // Okno mieści się na ekranie przy każdym skalowaniu: treść przewijana, długie
-        // teksty zawijane do szerokości okna.
         let screen = ctx.content_rect();
+        let s = &theme.surface;
+        let margin = if screen.height() < 560.0 { 4.0 } else { 16.0 };
+        let max = egui::vec2(
+            (screen.width() - 2.0 * margin).clamp(240.0, MAX_WIDTH),
+            (screen.height() - 2.0 * margin).max(160.0),
+        );
+        let compact = crate::style::is_compact(screen.size());
+        let frame = egui::Frame::window(&ctx.global_style())
+            .fill(s.window)
+            .inner_margin(if compact { 8 } else { 12 });
+        let mut open_remote = false;
         egui::Window::new(i18n.tr("set-title"))
             .id(egui::Id::unique("tp-settings"))
             .open(&mut self.open)
             .collapsible(false)
             .resizable(false)
-            .vscroll(true)
-            .max_width((screen.width() - 32.0).clamp(240.0, 560.0))
-            .max_height((screen.height() - 64.0).max(160.0))
+            // Przewijanie tylko w wąskim oknie (mniej niż 3 kolumny kart); przy 3 kolumnach
+            // (od 1280×720 px przy 100–200%) treść mieści się bez przewijania.
+            .vscroll(column_count(max.x - 24.0) < 3)
+            .frame(frame)
+            .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
+            .max_width(max.x)
+            .max_height(max.y)
             .show(ctx, |ui| {
-                ui.label(crate::style::heading(i18n.tr("set-appearance")));
-                ui.add_space(4.0);
-                ui.label(RichText::new(i18n.tr("set-layout")).strong());
-                for kind in LayoutKind::ALL {
-                    if ui.radio(layout == kind, i18n.tr(kind.name_key())).clicked()
-                        && layout != kind
-                    {
-                        events.push(SettingsEvent::SetLayout(kind));
-                    }
-                    ui.indent(kind.id(), |ui| {
-                        ui.weak(i18n.tr(kind.description_key()));
-                    });
+                if compact {
+                    crate::style::apply_compact(ui.style_mut());
                 }
-                ui.add_space(8.0);
-                ui.label(RichText::new(i18n.tr("set-mode")).strong());
-                ui.horizontal(|ui| {
-                    for mode in Mode::ALL {
-                        if ui
-                            .radio(theme.preference == mode, i18n.tr(mode.name_key()))
-                            .clicked()
-                            && theme.preference != mode
-                        {
-                            events.push(SettingsEvent::SetMode(mode));
+                ui.set_width(max.x - 2.0 * frame.inner_margin.left as f32);
+                let gap = if compact { 6.0 } else { 12.0 };
+                ui.spacing_mut().item_spacing.x = gap;
+                let width = ui.available_width();
+                let columns = column_count(width);
+                let cards = Cards {
+                    layout,
+                    theme,
+                    i18n,
+                    updates,
+                    controls,
+                    pad: if compact { 8.0 } else { crate::style::CARD_PAD },
+                };
+                ui.columns(columns, |cols| {
+                    for (col, list) in cols.iter_mut().zip(card_columns(columns)) {
+                        col.spacing_mut().item_spacing.y = if compact { 4.0 } else { 6.0 };
+                        for (i, card) in list.iter().enumerate() {
+                            if i > 0 {
+                                col.add_space(gap / 2.0);
+                            }
+                            cards.show(col, *card, &mut events, &mut open_remote);
                         }
                     }
                 });
-                ui.add_space(8.0);
-                ui.label(RichText::new(i18n.tr("set-theme")).strong());
-                egui::Grid::new("tp-settings-themes").show(ui, |ui| {
-                    for (i, accent) in Accent::ALL.into_iter().enumerate() {
-                        ui.horizontal(|ui| {
-                            let (rect, _) = ui
-                                .allocate_exact_size(egui::vec2(12.0, 12.0), egui::Sense::hover());
-                            ui.painter()
-                                .rect_filled(rect, 2.0, accent.color(theme.mode));
-                            if ui
-                                .radio(theme.accent == accent, i18n.tr(accent.name_key()))
-                                .clicked()
-                                && theme.accent != accent
-                            {
-                                events.push(SettingsEvent::SetAccent(accent));
-                            }
-                        });
-                        if i % 3 == 2 {
-                            ui.end_row();
-                        }
-                    }
-                });
-                ui.add_space(8.0);
-                ui.label(crate::style::heading(i18n.tr("set-language")));
-                let current = i18n.language();
-                egui::ComboBox::from_id_salt("tp-settings-language")
-                    .selected_text(current.native_name())
-                    .show_ui(ui, |ui| {
-                        for lang in Language::ALL {
-                            if ui
-                                .selectable_label(lang == current, lang.native_name())
-                                .clicked()
-                                && lang != current
-                            {
-                                events.push(SettingsEvent::SetLanguage(lang));
-                            }
-                        }
-                    });
-                ui.add_space(8.0);
-                controls_section(ui, controls, i18n, &mut state, expand, &mut events);
-                ui.add_space(8.0);
-                updates_section(ui, updates, i18n, &mut events);
-                ui.add_space(8.0);
-                about_section(ui, theme, i18n, &mut events);
+                ui.add_space(gap / 2.0);
+                cards.card(ui, |ui| about_row(ui, theme, i18n, &mut events));
             });
-        (self.capturing, self.conflict) = state;
-        if !self.open {
+        if open_remote {
+            self.remote_open = true;
+        }
+        if self.open {
+            self.show_remote_keys(ctx, i18n, controls, &mut events);
+        }
+        if !self.open || !self.remote_open {
             self.capturing = None;
             self.conflict = None;
         }
         events
+    }
+
+    /// Okno „Klawisze pilota” (gdy otwarte; publiczne dla testu układu).
+    pub fn show_remote_keys(
+        &mut self,
+        ctx: &egui::Context,
+        i18n: &I18n,
+        controls: &ControlSettings<'_>,
+        events: &mut Vec<SettingsEvent>,
+    ) {
+        if self.expand_remote.take() == Some(true) {
+            self.remote_open = true;
+        }
+        if !self.remote_open {
+            return;
+        }
+        let screen = ctx.content_rect();
+        let mut state = (self.capturing, self.conflict);
+        let mut remote_open = true;
+        egui::Window::new(i18n.tr("set-remote"))
+            .id(egui::Id::unique("tp-settings-remote"))
+            .open(&mut remote_open)
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
+            .max_width((screen.width() - 32.0).clamp(240.0, 640.0))
+            .max_height((screen.height() - 64.0).max(160.0))
+            .show(ctx, |ui| {
+                remote_keys(ui, controls, i18n, &mut state, events)
+            });
+        (self.capturing, self.conflict) = state;
+        self.remote_open = remote_open;
+    }
+}
+
+/// Najszersze okno ustawień (punkty).
+const MAX_WIDTH: f32 = 1080.0;
+
+/// Karty okna ustawień (bez „O programie” – wiersz na dole okna).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Card {
+    Appearance,
+    Language,
+    Controls,
+    Updates,
+}
+
+/// Liczba kolumn kart dla szerokości treści okna (punkty).
+pub fn column_count(width: f32) -> usize {
+    if width >= 600.0 {
+        3
+    } else if width >= 400.0 {
+        2
+    } else {
+        1
+    }
+}
+
+/// Które karty w której kolumnie (od lewej, z góry na dół).
+pub fn card_columns(columns: usize) -> Vec<Vec<Card>> {
+    use Card::*;
+    match columns {
+        3 => vec![vec![Appearance], vec![Language, Controls], vec![Updates]],
+        2 => vec![vec![Appearance, Language], vec![Controls, Updates]],
+        _ => vec![vec![Appearance, Language, Controls, Updates]],
+    }
+}
+
+struct Cards<'a> {
+    layout: LayoutKind,
+    theme: &'a Theme,
+    i18n: &'a I18n,
+    updates: &'a UpdateSettings,
+    controls: &'a ControlSettings<'a>,
+    pad: f32,
+}
+
+impl Cards<'_> {
+    /// Karta makiety A (tło, obrys, promień 8) na całą szerokość kolumny.
+    fn card(&self, ui: &mut egui::Ui, body: impl FnOnce(&mut egui::Ui)) {
+        crate::style::card_frame(&self.theme.surface, 0.0, self.pad).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            body(ui);
+        });
+    }
+
+    fn show(
+        &self,
+        ui: &mut egui::Ui,
+        card: Card,
+        events: &mut Vec<SettingsEvent>,
+        open_remote: &mut bool,
+    ) {
+        let i18n = self.i18n;
+        self.card(ui, |ui| match card {
+            Card::Appearance => appearance(ui, self.layout, self.theme, i18n, events),
+            Card::Language => {
+                ui.label(crate::style::heading(i18n.tr("set-language")));
+                language(ui, i18n, events);
+            }
+            Card::Controls => {
+                *open_remote |= controls_card(ui, self.controls, i18n, events);
+            }
+            Card::Updates => updates_section(ui, self.updates, i18n, events),
+        });
+    }
+}
+
+/// Etykieta pola (półgruba, zawijana).
+fn field_label(ui: &mut egui::Ui, text: String) {
+    ui.add(egui::Label::new(RichText::new(text).strong()).wrap());
+}
+
+/// Lista rozwijana na całą szerokość karty z tekstem skracanym „…”.
+fn combo(id: &str, selected: String) -> egui::ComboBox<'static> {
+    egui::ComboBox::from_id_salt(id)
+        .selected_text(selected)
+        .truncate()
+}
+
+/// Karta „Wygląd”: układ okna, tryb i motyw (kolorowe próbki z nazwą w podpowiedzi).
+fn appearance(
+    ui: &mut egui::Ui,
+    layout: LayoutKind,
+    theme: &Theme,
+    i18n: &I18n,
+    events: &mut Vec<SettingsEvent>,
+) {
+    ui.label(crate::style::heading(i18n.tr("set-appearance")));
+    field_label(ui, i18n.tr("set-layout"));
+    let w = ui.available_width();
+    combo("tp-settings-layout", i18n.tr(layout.name_key()))
+        .width(w)
+        .show_ui(ui, |ui| {
+            for kind in LayoutKind::ALL {
+                if ui
+                    .selectable_label(layout == kind, i18n.tr(kind.name_key()))
+                    .on_hover_text(i18n.tr(kind.description_key()))
+                    .clicked()
+                    && layout != kind
+                {
+                    events.push(SettingsEvent::SetLayout(kind));
+                }
+            }
+        })
+        .response
+        .on_hover_text(i18n.tr(layout.description_key()));
+    field_label(ui, i18n.tr("set-mode"));
+    combo("tp-settings-mode", i18n.tr(theme.preference.name_key()))
+        .width(w)
+        .show_ui(ui, |ui| {
+            for mode in Mode::ALL {
+                if ui
+                    .selectable_label(theme.preference == mode, i18n.tr(mode.name_key()))
+                    .clicked()
+                    && theme.preference != mode
+                {
+                    events.push(SettingsEvent::SetMode(mode));
+                }
+            }
+        });
+    field_label(ui, i18n.tr("set-theme"));
+    ui.horizontal_wrapped(|ui| {
+        for accent in Accent::ALL {
+            if swatch(
+                ui,
+                accent.color(theme.mode),
+                theme.accent == accent,
+                &i18n.tr(accent.name_key()),
+            )
+            .clicked()
+                && theme.accent != accent
+            {
+                events.push(SettingsEvent::SetAccent(accent));
+            }
+        }
+    });
+}
+
+/// Próbka koloru motywu: kwadrat w kolorze akcentu, wybrany – z obwódką w kolorze tekstu.
+/// Nazwa motywu w podpowiedzi i dla czytników ekranu; fokus z klawiatury, Enter wybiera.
+fn swatch(ui: &mut egui::Ui, color: egui::Color32, selected: bool, name: &str) -> egui::Response {
+    let side = ui.spacing().interact_size.y;
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(side, side), egui::Sense::click());
+    crate::style::label_for_screen_reader(&response, name, true);
+    if ui.is_rect_visible(rect) {
+        let visuals = ui.visuals();
+        let r = egui::CornerRadius::same(crate::style::BUTTON_RADIUS as u8);
+        ui.painter().rect_filled(rect.shrink(3.0), r, color);
+        if selected || response.hovered() || response.has_focus() {
+            ui.painter().rect_stroke(
+                rect.shrink(0.5),
+                r,
+                egui::Stroke::new(if selected { 2.0 } else { 1.0 }, visuals.text_color()),
+                egui::StrokeKind::Inside,
+            );
+        }
+    }
+    response.on_hover_text(name)
+}
+
+/// Lista języków.
+fn language(ui: &mut egui::Ui, i18n: &I18n, events: &mut Vec<SettingsEvent>) {
+    let current = i18n.language();
+    combo("tp-settings-language", current.native_name().to_owned())
+        .width(ui.available_width())
+        .show_ui(ui, |ui| {
+            for lang in Language::ALL {
+                if ui
+                    .selectable_label(lang == current, lang.native_name())
+                    .clicked()
+                    && lang != current
+                {
+                    events.push(SettingsEvent::SetLanguage(lang));
+                }
+            }
+        });
+}
+
+/// Karta „Sterowanie”: czas przewijania ±N s i przycisk „Klawisze pilota…” (własne okno).
+/// Zwraca `true` po kliknięciu przycisku.
+fn controls_card(
+    ui: &mut egui::Ui,
+    controls: &ControlSettings<'_>,
+    i18n: &I18n,
+    events: &mut Vec<SettingsEvent>,
+) -> bool {
+    ui.label(crate::style::heading(i18n.tr("set-controls")));
+    field_label(ui, i18n.tr("set-jump"));
+    combo("tp-settings-jump", i18n.tr(controls.jump_base.name_key()))
+        .width(ui.available_width())
+        .show_ui(ui, |ui| {
+            for base in JumpBase::ALL {
+                if ui
+                    .selectable_label(controls.jump_base == base, i18n.tr(base.name_key()))
+                    .clicked()
+                    && controls.jump_base != base
+                {
+                    events.push(SettingsEvent::SetJumpBase(base));
+                }
+            }
+        });
+    ui.add_space(2.0);
+    ui.add(egui::Button::new(i18n.tr("set-remote-edit")).wrap())
+        .on_hover_text(i18n.tr("set-remote-hint"))
+        .clicked()
+}
+
+/// Okno „Klawisze pilota”: tabela akcji z klawiszami, „Dodaj klawisz”, „Wyczyść”,
+/// „Przywróć domyślne”.
+fn remote_keys(
+    ui: &mut egui::Ui,
+    controls: &ControlSettings<'_>,
+    i18n: &I18n,
+    state: &mut (Option<Action>, Option<Conflict>),
+    events: &mut Vec<SettingsEvent>,
+) {
+    ui.add(egui::Label::new(RichText::new(i18n.tr("set-remote-hint")).weak()).wrap());
+    let (capturing, conflict) = state;
+    if let Some(c) = *conflict {
+        let key = binding_label(&remote_binding(c.key, c.mods), i18n);
+        ui.colored_label(
+            ui.visuals().warn_fg_color,
+            i18n.tr_args(
+                "set-remote-conflict",
+                &[
+                    ("key", key.into()),
+                    ("action", i18n.tr(c.other.def().name_key).into()),
+                ],
+            ),
+        );
+        ui.horizontal(|ui| {
+            if ui.button(i18n.tr("set-remote-assign")).clicked() {
+                events.push(SettingsEvent::AddRemoteKey {
+                    action: c.action,
+                    key: c.key,
+                    mods: c.mods,
+                });
+                *conflict = None;
+            }
+            if ui.button(i18n.tr("set-remote-cancel")).clicked() {
+                *conflict = None;
+            }
+        });
+    }
+    let reserve = ui.spacing().interact_size.y + 2.0 * ui.spacing().item_spacing.y;
+    egui::ScrollArea::vertical()
+        .max_height((ui.available_height() - reserve).max(80.0))
+        .show(ui, |ui| {
+            egui::Grid::new("tp-settings-remote-grid")
+                .striped(true)
+                .show(ui, |ui| {
+                    for d in ACTIONS {
+                        ui.label(i18n.tr(d.name_key));
+                        let keys: Vec<String> = controls
+                            .keymap
+                            .remote_for(d.action)
+                            .iter()
+                            .map(|b| binding_label(b, i18n))
+                            .collect();
+                        if keys.is_empty() {
+                            ui.weak(i18n.tr("set-remote-none"));
+                        } else {
+                            ui.label(keys.join(" / "));
+                        }
+                        if *capturing == Some(d.action) {
+                            if ui.button(i18n.tr("set-remote-cancel")).clicked() {
+                                *capturing = None;
+                            }
+                            ui.label(RichText::new(i18n.tr("set-remote-press")).strong());
+                        } else {
+                            if ui
+                                .add_enabled(
+                                    conflict.is_none(),
+                                    egui::Button::new(i18n.tr("set-remote-add")),
+                                )
+                                .clicked()
+                            {
+                                *capturing = Some(d.action);
+                            }
+                            if ui
+                                .add_enabled(
+                                    !keys.is_empty(),
+                                    egui::Button::new(i18n.tr("set-remote-clear")),
+                                )
+                                .clicked()
+                            {
+                                events.push(SettingsEvent::ClearRemoteKeys(d.action));
+                            }
+                        }
+                        ui.end_row();
+                    }
+                });
+        });
+    let changed = !controls.keymap.remote_overrides().is_empty();
+    if ui
+        .add_enabled(changed, egui::Button::new(i18n.tr("set-remote-reset")))
+        .clicked()
+    {
+        *capturing = None;
+        *conflict = None;
+        events.push(SettingsEvent::ResetRemoteKeys);
     }
 }
 
@@ -302,119 +628,6 @@ fn capture_result(
         }),
         None => Ok(Some(SettingsEvent::AddRemoteKey { action, key, mods })),
     }
-}
-
-/// Sekcja „Sterowanie”: czas przewijania ±N s i klawisze pilota.
-fn controls_section(
-    ui: &mut egui::Ui,
-    controls: &ControlSettings<'_>,
-    i18n: &I18n,
-    state: &mut (Option<Action>, Option<Conflict>),
-    expand: Option<bool>,
-    events: &mut Vec<SettingsEvent>,
-) {
-    ui.label(crate::style::heading(i18n.tr("set-controls")));
-    ui.label(RichText::new(i18n.tr("set-jump")).strong());
-    for base in JumpBase::ALL {
-        if ui
-            .radio(controls.jump_base == base, i18n.tr(base.name_key()))
-            .clicked()
-            && controls.jump_base != base
-        {
-            events.push(SettingsEvent::SetJumpBase(base));
-        }
-    }
-    ui.add_space(4.0);
-    egui::CollapsingHeader::new(RichText::new(i18n.tr("set-remote")).strong())
-        .id_salt("tp-settings-remote")
-        .open(expand)
-        .show(ui, |ui| {
-            ui.weak(i18n.tr("set-remote-hint"));
-            let (capturing, conflict) = state;
-            if let Some(c) = *conflict {
-                let key = binding_label(&remote_binding(c.key, c.mods), i18n);
-                ui.colored_label(
-                    ui.visuals().warn_fg_color,
-                    i18n.tr_args(
-                        "set-remote-conflict",
-                        &[
-                            ("key", key.into()),
-                            ("action", i18n.tr(c.other.def().name_key).into()),
-                        ],
-                    ),
-                );
-                ui.horizontal(|ui| {
-                    if ui.button(i18n.tr("set-remote-assign")).clicked() {
-                        events.push(SettingsEvent::AddRemoteKey {
-                            action: c.action,
-                            key: c.key,
-                            mods: c.mods,
-                        });
-                        *conflict = None;
-                    }
-                    if ui.button(i18n.tr("set-remote-cancel")).clicked() {
-                        *conflict = None;
-                    }
-                });
-            }
-            egui::ScrollArea::vertical()
-                .max_height(260.0)
-                .show(ui, |ui| {
-                    egui::Grid::new("tp-settings-remote-grid")
-                        .striped(true)
-                        .show(ui, |ui| {
-                            for d in ACTIONS {
-                                ui.label(i18n.tr(d.name_key));
-                                let keys: Vec<String> = controls
-                                    .keymap
-                                    .remote_for(d.action)
-                                    .iter()
-                                    .map(|b| binding_label(b, i18n))
-                                    .collect();
-                                if keys.is_empty() {
-                                    ui.weak(i18n.tr("set-remote-none"));
-                                } else {
-                                    ui.label(keys.join(" / "));
-                                }
-                                if *capturing == Some(d.action) {
-                                    if ui.button(i18n.tr("set-remote-cancel")).clicked() {
-                                        *capturing = None;
-                                    }
-                                    ui.label(RichText::new(i18n.tr("set-remote-press")).strong());
-                                } else {
-                                    if ui
-                                        .add_enabled(
-                                            conflict.is_none(),
-                                            egui::Button::new(i18n.tr("set-remote-add")),
-                                        )
-                                        .clicked()
-                                    {
-                                        *capturing = Some(d.action);
-                                    }
-                                    if ui
-                                        .add_enabled(
-                                            !keys.is_empty(),
-                                            egui::Button::new(i18n.tr("set-remote-clear")),
-                                        )
-                                        .clicked()
-                                    {
-                                        events.push(SettingsEvent::ClearRemoteKeys(d.action));
-                                    }
-                                }
-                                ui.end_row();
-                            }
-                        });
-                });
-            let changed = !controls.keymap.remote_overrides().is_empty();
-            if ui
-                .add_enabled(changed, egui::Button::new(i18n.tr("set-remote-reset")))
-                .clicked()
-            {
-                *capturing = None;
-                *conflict = None;
-                events.push(SettingsEvent::ResetRemoteKeys);
-            }
-        });
 }
 
 fn remote_binding(key: Key, mods: Mods) -> Binding {
@@ -451,9 +664,6 @@ fn updates_section(
         )
         .on_hover_text(i18n.tr("set-auto-update-tip"))
         .on_disabled_hover_text(i18n.tr("set-auto-update-admin"));
-    if updates.auto_locked {
-        ui.weak(i18n.tr("set-auto-update-admin"));
-    }
     if response.changed() {
         events.push(SettingsEvent::SetAutoUpdate(auto));
     }
@@ -509,24 +719,24 @@ fn check_row(
     }
 }
 
-/// Sekcja „O programie” (część okna ustawień; publiczna dla testu układu).
+/// „O programie” (karta na dole okna ustawień, makieta A): logo, nazwa z wersją, autor,
+/// licencja i odnośniki w zawijanym wierszu (publiczna dla testu układu).
 pub fn about_section(
     ui: &mut egui::Ui,
     theme: &Theme,
     i18n: &I18n,
     events: &mut Vec<SettingsEvent>,
 ) {
-    ui.label(crate::style::heading(i18n.tr("about-title")));
-    ui.add_space(4.0);
-    // Karta „O programie” (makieta A): logo, nazwa z wersją, autor i licencja.
-    crate::style::card_frame(&theme.surface, 0.0, crate::style::CARD_PAD).show(ui, |ui| {
-        ui.set_width(ui.available_width());
-        let height = 40.0;
+    let weak = ui.visuals().weak_text_color();
+    ui.horizontal_wrapped(|ui| {
+        // Każdy element w całości w jednym wierszu (zawija się cały, nie w środku).
+        ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+        ui.label(crate::style::heading(i18n.tr("about-title")));
+        let height = 24.0;
         ui.add(
             egui::Image::new(about::logo(theme.dark))
                 .fit_to_exact_size(egui::vec2(height * about::LOGO_ASPECT, height)),
         );
-        ui.add_space(4.0);
         ui.label(crate::style::strong(i18n.tr_args(
             "about-name-version",
             &[
@@ -534,7 +744,6 @@ pub fn about_section(
                 ("version", about::version().into()),
             ],
         )));
-        let weak = ui.visuals().weak_text_color();
         ui.label(
             RichText::new(i18n.tr_args("about-author", &[("author", about::AUTHOR.into())]))
                 .color(weak),
@@ -543,13 +752,17 @@ pub fn about_section(
             RichText::new(i18n.tr_args("about-license", &[("license", about::LICENSE_ID.into())]))
                 .color(weak),
         );
-    });
-    ui.add_space(4.0);
-    for link in AboutLink::ALL {
-        if ui.link(i18n.tr(link.name_key())).clicked() {
-            events.push(SettingsEvent::OpenLink(link));
+        for link in AboutLink::ALL {
+            if ui.link(i18n.tr(link.name_key())).clicked() {
+                events.push(SettingsEvent::OpenLink(link));
+            }
         }
-    }
+    });
+}
+
+/// Wiersz „O programie” w oknie ustawień.
+fn about_row(ui: &mut egui::Ui, theme: &Theme, i18n: &I18n, events: &mut Vec<SettingsEvent>) {
+    about_section(ui, theme, i18n, events);
 }
 
 #[cfg(test)]

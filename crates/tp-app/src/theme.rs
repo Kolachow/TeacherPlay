@@ -855,6 +855,35 @@ mod tests {
         assert!(e.is_empty(), "za mały kontrast:\n{}", e.join("\n"));
     }
 
+    /// Uwagi autora 1.1 pkt 3: przycisk menu ☰ (panele zwinięte przy małym oknie) ma tło
+    /// akcentu i ikonę w kolorze tekstu na akcencie – widoczny w każdym motywie i trybie:
+    /// ikona na tle ≥ 4,5:1, tło przycisku na karcie i na tle okna ≥ 3:1 (grafika).
+    #[test]
+    fn przycisk_menu_widoczny_we_wszystkich_motywach() {
+        let mut errors = Vec::new();
+        for t in all() {
+            let s = &t.surface;
+            check(
+                &mut errors,
+                &t,
+                "ikona ☰ na akcencie",
+                s.on_accent,
+                s.accent,
+                TEXT,
+            );
+            check(&mut errors, &t, "☰ na karcie", s.accent, s.card, GRAPHIC);
+            check(
+                &mut errors,
+                &t,
+                "☰ na tle okna",
+                s.accent,
+                s.window,
+                GRAPHIC,
+            );
+        }
+        assert!(errors.is_empty(), "{}", errors.join("\n"));
+    }
+
     #[test]
     fn motywy_sa_rozne_i_kursor_odroznia_sie_od_dzwieku() {
         let themes = all();

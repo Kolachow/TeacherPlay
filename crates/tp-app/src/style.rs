@@ -200,6 +200,75 @@ pub fn primary_button(ui: &Ui, text: &str, icon: Option<Icon>) -> Button<'static
     button.fill(s.accent).stroke(Stroke::new(1.0, s.accent))
 }
 
+/// Ramka pola tekstowego: zawsze widoczny obrys (po kliknięciu – w kolorze akcentu), tło
+/// pola z motywu. Domyślny obrys egui przy fokusie ma kolor `selection.stroke` (tekst na
+/// akcencie, w jasnym motywie biały), więc na białym polu ramka znikała (uwagi 1.1 pkt 1).
+pub fn text_field_frame(ui: &Ui, focused: bool) -> Frame {
+    let s = surface(ui.ctx());
+    let stroke = if focused {
+        Stroke::new(1.5, s.accent)
+    } else {
+        Stroke::new(1.0, s.button_stroke)
+    };
+    Frame {
+        inner_margin: Margin::symmetric(6, 4),
+        fill: s.field,
+        stroke,
+        corner_radius: CornerRadius::same(BUTTON_RADIUS as u8),
+        ..Frame::NONE
+    }
+}
+
+/// Rozmiar ikony w przycisku graficznym.
+pub const ICON_BUTTON_ICON: f32 = 18.0;
+
+/// Przycisk graficzny (sama ikona, uwagi autora 1.1 pkt 2): kwadrat o wysokości przycisku,
+/// ikona w kolorze tekstu (wyszarzona, gdy nieaktywny), podpowiedź `tip` po najechaniu
+/// (także na nieaktywnym) i nazwa `label` dla czytników ekranu (AccessKit). Fokus z
+/// klawiatury (Tab) i Enter/Spacja jak w zwykłym przycisku.
+pub fn icon_button(ui: &mut Ui, icon: Icon, label: &str, tip: &str, enabled: bool) -> Response {
+    let side = ui.spacing().interact_size.y;
+    let button = Button::image(icon.image(icon_side(ui)))
+        .image_tint_follows_text_color(true)
+        .min_size(vec2(side, side));
+    let response = ui.add_enabled(enabled, button);
+    label_for_screen_reader(&response, label, enabled);
+    response.on_hover_text(tip).on_disabled_hover_text(tip)
+}
+
+/// Ikona przycisku graficznego: [`ICON_BUTTON_ICON`], ale nie wyższa niż wiersz przycisku
+/// (w trybie kompaktowym przycisk nie podnosi wysokości nagłówka).
+pub fn icon_side(ui: &Ui) -> f32 {
+    let sp = ui.spacing();
+    ICON_BUTTON_ICON
+        .min(sp.interact_size.y - 2.0 * sp.button_padding.y)
+        .max(10.0)
+}
+
+/// Nazwa przycisku bez tekstu dla czytników ekranu.
+pub fn label_for_screen_reader(response: &Response, label: &str, enabled: bool) {
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, label));
+}
+
+/// Przycisk menu ☰ (panele zwinięte przy małym oknie, uwagi 1.1 pkt 3): tło akcentu i biała
+/// ikona jak inne przyciski główne – dobrze widoczny w każdym motywie i trybie.
+pub fn menu_button<R>(
+    ui: &mut Ui,
+    label: &str,
+    add_contents: impl FnOnce(&mut Ui) -> R,
+) -> Response {
+    let s = surface(ui.ctx());
+    let side = ui.spacing().interact_size.y;
+    let button = Button::image(Icon::Menu.image(icon_side(ui)).tint(s.on_accent))
+        .fill(s.accent)
+        .stroke(Stroke::new(1.0, s.accent))
+        .min_size(vec2(side, side));
+    let (response, _) =
+        egui::containers::menu::MenuButton::from_button(button).ui(ui, add_contents);
+    label_for_screen_reader(&response, label, true);
+    response.on_hover_text(label)
+}
+
 /// Przycisk przełączany / wyróżniony (makieta: „Pomiń pauzę” w pauzie): jasne tło akcentu,
 /// obrys i tekst w kolorze akcentu.
 pub fn accent_soft_button(ui: &Ui, button: Button<'static>) -> Button<'static> {
@@ -374,5 +443,76 @@ pub fn paint_row(ui: &Ui, rect: egui::Rect, selected: bool, hovered: bool) {
             .rect_filled(bar, CornerRadius::same(2), s.accent);
     } else if hovered {
         ui.painter().rect_filled(rect, r, s.button);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn frame(
+        ctx: &egui::Context,
+        events: Vec<egui::Event>,
+        clicked: &mut bool,
+    ) -> egui::FullOutput {
+        let raw = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                vec2(400.0, 300.0),
+            )),
+            events,
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(raw, |ui| {
+            if icon_button(ui, Icon::Save, "Zapisz", "Zapisz bieżącą linię", true).clicked() {
+                *clicked = true;
+            }
+        });
+        // Bez renderera: tekstury tylko liczone, nie wysyłane.
+        out.textures_delta.clear();
+        out
+    }
+
+    /// Przycisk graficzny: nazwa dla czytnika ekranu (AccessKit) i obsługa z klawiatury
+    /// (Tab – fokus, Enter – klik).
+    #[test]
+    fn przycisk_graficzny_z_nazwa_i_z_klawiatury() {
+        let ctx = egui::Context::default();
+        crate::controls::icons::install(&ctx);
+        ctx.enable_accesskit();
+        let mut clicked = false;
+        let out = frame(&ctx, Vec::new(), &mut clicked);
+        let update = out
+            .platform_output
+            .accesskit_update
+            .expect("drzewo AccessKit");
+        assert!(
+            update
+                .nodes
+                .iter()
+                .any(|(_, n)| n.role() == egui::accesskit::Role::Button
+                    && n.label() == Some("Zapisz")),
+            "brak przycisku „Zapisz” w drzewie dostępności"
+        );
+        let key = |key, pressed| egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        frame(
+            &ctx,
+            vec![key(egui::Key::Tab, true), key(egui::Key::Tab, false)],
+            &mut clicked,
+        );
+        frame(&ctx, Vec::new(), &mut clicked);
+        assert!(!clicked);
+        frame(
+            &ctx,
+            vec![key(egui::Key::Enter, true), key(egui::Key::Enter, false)],
+            &mut clicked,
+        );
+        assert!(clicked, "Enter na przycisku z fokusem nie zadziałał");
     }
 }

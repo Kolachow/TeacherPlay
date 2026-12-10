@@ -49,6 +49,8 @@ pub(super) struct LineRow {
     pub color_index: usize,
     /// Bez nagrania albo nagrania nie dało się otworzyć – pomijana przy odtwarzaniu.
     pub missing: bool,
+    /// Opis części nagrania (`tp_core::note_for_range`) pokazywany na bloku.
+    pub note: Option<String>,
 }
 
 /// Dane linii i list otwartej playlisty.
@@ -190,6 +192,7 @@ impl TeacherPlayApp {
                 ),
             }
         };
+        let note = data.and_then(|d| self.block_note(d, e));
         LineRow {
             id: e.item.id,
             media: e.media,
@@ -199,7 +202,23 @@ impl TeacherPlayApp {
             gap_ms: e.item.gap_after_ms,
             color_index,
             missing,
+            note,
         }
+    }
+
+    /// Opis części, w której zaczyna się blok (albo pierwszy opis dalej w bloku) – z opisów
+    /// pozycji tego nagrania w otwartej playliście i bieżących części widma.
+    fn block_note(&self, data: &WaveformData, e: &DetailEntry) -> Option<String> {
+        let store = self.store.as_ref()?;
+        let notes = store
+            .part_notes_for_recording(self.playlist()?, &e.item.recording)
+            .ok()?;
+        if notes.is_empty() {
+            return None;
+        }
+        let segs: Vec<tp_core::Segment> = data.segments().iter().map(|s| s.source).collect();
+        let parts = tp_core::sound_parts(&segs);
+        tp_core::note_for_range(&parts, &notes, e.item.range).map(|n| n.text.clone())
     }
 
     // -----------------------------------------------------------------------------------------
@@ -564,6 +583,7 @@ impl TeacherPlayApp {
             LineEvent::SetGap { id, ms } => {
                 self.line_command(Command::detail_set_gap([id], ms.min(MAX_GAP_MS)));
             }
+            LineEvent::SaveList => self.apply_lists_event(DetailListsEvent::Save),
             LineEvent::Clear => self.line_command(Command::detail_clear()),
             LineEvent::Close => self.detail_closed = true,
             LineEvent::DropSelection { index, group } => {
@@ -589,12 +609,29 @@ impl TeacherPlayApp {
         }
     }
 
-    /// F2: zmiana nazwy zaznaczonej listy.
+    /// F2 według fokusu: na widmie opis jedynej zaznaczonej części (pole nad częścią),
+    /// w panelu „Zapisane fragmenty” zmiana nazwy zaznaczonej listy.
     pub(super) fn rename_selected(&mut self) {
-        if self.focus == Focus::Lists {
-            if let Some(id) = self.list_selected {
-                self.ask_rename_list(id);
+        let part = self.file.as_ref().and_then(|f| {
+            crate::waveform::notes::single_selected_part(&f.view.selection, f.data.segments())
+        });
+        match play::f2_target(
+            self.focus,
+            part.is_some(),
+            self.list_selected.is_some(),
+            self.layout.editing_tools(),
+        ) {
+            play::F2Target::DescribePart => {
+                if let Some(p) = part {
+                    self.open_note_editor(p.start);
+                }
             }
+            play::F2Target::RenameList => {
+                if let Some(id) = self.list_selected {
+                    self.ask_rename_list(id);
+                }
+            }
+            play::F2Target::Nothing => {}
         }
     }
 

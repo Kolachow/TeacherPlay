@@ -237,6 +237,7 @@ impl TeacherPlayApp {
                 gap_ms: r.gap_ms,
                 color: color(r.color_index),
                 missing: r.missing,
+                note: r.note.clone(),
                 data: r.media.and_then(|m| self.detail.recordings.get(m)),
             })
             .collect();
@@ -246,6 +247,10 @@ impl TeacherPlayApp {
             start: self.detail.start,
             cursor: self.line_cursor(frame.status),
             focused: self.focus == Focus::Detail,
+            can_save: self.layout.editing_tools()
+                && !self.detail.rows.is_empty()
+                && self.playlist().is_some()
+                && !self.busy(),
             colors: &self.theme.waveform,
             metrics: self.theme.metrics,
             i18n: &self.i18n,
@@ -261,7 +266,7 @@ impl TeacherPlayApp {
             enabled: true,
             ..Default::default()
         };
-        if layout_view::panel_header(ui, &self.detail.title, &[show]).is_some() {
+        if layout_view::panel_header(ui, &self.detail.title, &[show], &self.i18n).is_some() {
             ev.show_detail = true;
         }
     }
@@ -312,6 +317,7 @@ impl TeacherPlayApp {
                 .cursor(cursor)
                 .playing(frame.input.playing)
                 .markers(&ticks)
+                .notes(&file.note_labels)
                 .part_preview(&preview)
                 .highlight(highlight)
                 .metrics(self.theme.metrics)

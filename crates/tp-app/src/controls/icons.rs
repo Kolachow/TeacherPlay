@@ -35,10 +35,21 @@ pub enum Icon {
     Add,
     Close,
     Menu,
+    AddToLine,
+    Clear,
+    Delete,
+    Describe,
+    Export,
+    Import,
+    Note,
+    Rename,
+    SaveAs,
+    Save,
+    Settings,
 }
 
 impl Icon {
-    pub const ALL: [Icon; 25] = [
+    pub const ALL: [Icon; 36] = [
         Icon::Play,
         Icon::Pause,
         Icon::PrevFile,
@@ -64,6 +75,17 @@ impl Icon {
         Icon::Add,
         Icon::Close,
         Icon::Menu,
+        Icon::AddToLine,
+        Icon::Clear,
+        Icon::Delete,
+        Icon::Describe,
+        Icon::Export,
+        Icon::Import,
+        Icon::Note,
+        Icon::Rename,
+        Icon::SaveAs,
+        Icon::Save,
+        Icon::Settings,
     ];
 
     /// Stała nazwa pliku w `assets/icons/`.
@@ -94,6 +116,17 @@ impl Icon {
             Icon::Add => "add.svg",
             Icon::Close => "close.svg",
             Icon::Menu => "menu.svg",
+            Icon::AddToLine => "add-to-line.svg",
+            Icon::Clear => "clear.svg",
+            Icon::Delete => "delete.svg",
+            Icon::Describe => "describe.svg",
+            Icon::Export => "export.svg",
+            Icon::Import => "import.svg",
+            Icon::Note => "note.svg",
+            Icon::Rename => "rename.svg",
+            Icon::SaveAs => "save-as.svg",
+            Icon::Save => "save.svg",
+            Icon::Settings => "settings.svg",
         }
     }
 
@@ -130,6 +163,17 @@ impl Icon {
             Icon::Add => icon!("add.svg"),
             Icon::Close => icon!("close.svg"),
             Icon::Menu => icon!("menu.svg"),
+            Icon::AddToLine => icon!("add-to-line.svg"),
+            Icon::Clear => icon!("clear.svg"),
+            Icon::Delete => icon!("delete.svg"),
+            Icon::Describe => icon!("describe.svg"),
+            Icon::Export => icon!("export.svg"),
+            Icon::Import => icon!("import.svg"),
+            Icon::Note => icon!("note.svg"),
+            Icon::Rename => icon!("rename.svg"),
+            Icon::SaveAs => icon!("save-as.svg"),
+            Icon::Save => icon!("save.svg"),
+            Icon::Settings => icon!("settings.svg"),
         }
     }
 
@@ -191,11 +235,15 @@ mod tests {
             let mut sizes = Vec::new();
             let mut out = ctx.run_ui(input, |ui| {
                 assert!((ui.ctx().pixels_per_point() - ppp).abs() < 1e-6);
-                for (icon, size) in [
+                // Każda ikona (także 11 ikon 1.1) w rozmiarze przycisku graficznego oraz
+                // kilka innych rozmiarów.
+                let all = Icon::ALL.iter().map(|&i| (i, 18.0f32));
+                for (icon, size) in all.chain([
                     (Icon::Play, 16.0f32),
-                    (Icon::SkipPause, 18.0),
+                    (Icon::SkipPause, 13.0),
                     (Icon::Add, 30.0),
-                ] {
+                    (Icon::Settings, 16.0),
+                ]) {
                     let poll = icon
                         .image(size)
                         .load_for_size(ui.ctx(), egui::vec2(size, size))

@@ -367,7 +367,7 @@ detail-no-parts-selected = Zaznacz na widmie co najmniej jedną część z dźwi
 dl-title = Zapisane fragmenty
 dl-save = Zapisz
 dl-save-tip = Zapisz bieżącą linię szczegółową jako nową listę
-dl-empty = Brak zapisanych fragmentów. Ułóż linię szczegółową i kliknij „Zapisz”.
+dl-empty = Brak zapisanych fragmentów. Zapisz linię szczegółową przyciskiem z dyskietką.
 dl-row-tip = { $name } – części: { $count }. Kliknij dwukrotnie, aby wczytać do linii szczegółowej.
 dl-menu-load = Wczytaj do linii szczegółowej
 dl-menu-play = Odtwórz
@@ -394,3 +394,13 @@ history-detail-list-load = wczytanie listy fragmentów
 history-part-note-set = Opis części
 history-part-note-edit = Zmiana opisu części
 history-part-note-remove = Usunięcie opisu części
+
+# 1.1 – runda 2 po teście (panele, Ustawienia, przerwy, opisy części)
+pnl-more = Więcej poleceń
+pnl-dlg-saveas-hint = Podaj nazwę playlisty…
+dl-open = Otwórz
+dl-open-tip = Wczytaj zaznaczoną listę do linii szczegółowej (tak samo jak dwuklik)
+detail-gap-tip = Przerwa po części: kliknij, aby wpisać długość (Enter zapisuje, Esc anuluje); kółko myszy albo strzałki ↑/↓ zmieniają ją o 0,1 s (0–30 s)
+wf-menu-describe = Opisz część… (F2)
+wf-note-hint = Opis części (Enter zapisuje, Esc anuluje, pusty usuwa)
+set-remote-edit = Klawisze pilota…

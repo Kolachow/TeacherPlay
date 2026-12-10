@@ -381,3 +381,13 @@ history-detail-list-load = fragmentos cargados
 history-part-note-set = Part description
 history-part-note-edit = Edit part description
 history-part-note-remove = Remove part description
+
+# 1.1 – round 2 after testing (panels, Settings, gaps, part descriptions)
+pnl-more = More commands
+pnl-dlg-saveas-hint = Enter a playlist name…
+dl-open = Open
+dl-open-tip = Load the selected list into the detail line (same as double-click)
+detail-gap-tip = Gap after the part: click to type the length (Enter saves, Esc cancels); the mouse wheel or ↑/↓ arrows change it by 0.1 s (0–30 s)
+wf-menu-describe = Describe part… (F2)
+wf-note-hint = Part description (Enter saves, Esc cancels, empty removes)
+set-remote-edit = Remote keys…

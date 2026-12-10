@@ -27,6 +27,33 @@ pub enum Focus {
     Lists,
 }
 
+/// Co zrobi F2 (uwagi autora 1.1 pkt 5): według fokusu – na widmie opis jedynej
+/// zaznaczonej części, w panelu „Zapisane fragmenty” zmiana nazwy zaznaczonej listy.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum F2Target {
+    DescribePart,
+    RenameList,
+    Nothing,
+}
+
+/// `part_selected` – na widmie zaznaczona jest dokładnie jedna część z dźwiękiem,
+/// `list_selected` – w panelu list jest zaznaczona lista, `editable` – nie „Lekcja”.
+pub fn f2_target(
+    focus: Focus,
+    part_selected: bool,
+    list_selected: bool,
+    editable: bool,
+) -> F2Target {
+    if !editable {
+        return F2Target::Nothing;
+    }
+    match focus {
+        Focus::Lists if list_selected => F2Target::RenameList,
+        Focus::Waveform if part_selected => F2Target::DescribePart,
+        _ => F2Target::Nothing,
+    }
+}
+
 /// Co zrobi PLAY.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PlayTarget {
@@ -221,6 +248,18 @@ mod tests {
     use crate::waveform::segments::display_segments;
     use std::path::PathBuf;
     use tp_core::{DetailItemId, Schedule, Segment, SegmentKind, SequenceSegment};
+
+    #[test]
+    fn f2_wedlug_fokusu() {
+        use F2Target::*;
+        assert_eq!(f2_target(Focus::Waveform, true, true, true), DescribePart);
+        assert_eq!(f2_target(Focus::Lists, true, true, true), RenameList);
+        assert_eq!(f2_target(Focus::Lists, true, false, true), Nothing);
+        assert_eq!(f2_target(Focus::Waveform, false, true, true), Nothing);
+        assert_eq!(f2_target(Focus::Detail, true, true, true), Nothing);
+        // „Lekcja”: bez edycji.
+        assert_eq!(f2_target(Focus::Waveform, true, true, false), Nothing);
+    }
 
     /// D3: odcinki nagrania, którego nie da się otworzyć, są pomijane (wszystkie naraz),
     /// reszta linii gra; każdy plik próbowany raz.

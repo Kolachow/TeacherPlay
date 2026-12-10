@@ -107,6 +107,129 @@ fn zapisz_jako_kopiuje_zmiany_i_nie_zostawia_historii() {
     assert_eq!(e.store.playlists().unwrap().len(), before);
 }
 
+/// Uwagi autora 1.1 pkt 1: „Zapisz jako…” zapisuje bieżącą playlistę – pliki, zmiany pauz,
+/// opisy części, linię szczegółową (ze Startem i przerwami) i zapisane listy fragmentów.
+/// Wcześniej okno wołało `ops::save_as` z samą listą plików: kopia miała pustą linię
+/// i żadnych zapisanych list (pierwsza część testu pokazuje to zachowanie).
+#[test]
+fn zapisz_jako_kopiuje_biezaca_playliste_z_linia_i_listami() {
+    use tp_core::{FrameRange, PartNote, StartMarker};
+    use tp_store::NewDetailPart;
+
+    let mut e = env();
+    let src = e.store.create_playlist("Lekcja").unwrap();
+    let a = e
+        .store
+        .add_media_to_playlist(src, e.a)
+        .unwrap()
+        .created_items[0];
+    e.store.add_media_to_playlist(src, e.b).unwrap();
+    e.store.execute(src, pause_skip(a)).unwrap();
+    let parts = [FrameRange::new(0, 1000).unwrap()];
+    let note = Command::part_note(a, &parts, &[], 0, "Dialog 1").unwrap();
+    e.store.execute(src, note).unwrap();
+    // Linia: dwie części z różnych nagrań, przerwy 0,3 s i 1,2 s, Start w drugiej.
+    let o = e
+        .store
+        .execute(
+            src,
+            Command::detail_add_parts(
+                [
+                    NewDetailPart::new(e.a, FrameRange::new(0, 1000).unwrap()).with_gap(300),
+                    NewDetailPart::new(e.b, FrameRange::new(200, 900).unwrap()).with_gap(1200),
+                ],
+                None,
+            ),
+        )
+        .unwrap();
+    let second = o.created_detail_items[1];
+    e.store
+        .execute(
+            src,
+            Command::detail_set_start(Some(StartMarker {
+                item: second,
+                at: 400,
+            })),
+        )
+        .unwrap();
+    e.store
+        .execute(src, Command::detail_list_save("Zadanie 1"))
+        .unwrap();
+    e.store
+        .execute(src, Command::detail_remove([second]))
+        .unwrap();
+    e.store
+        .execute(src, Command::detail_list_save("Zadanie 2"))
+        .unwrap();
+    let panel = ops::panel_of(&e.store, src).unwrap();
+
+    // Dawne zachowanie: sama lista plików – linia i zapisane listy przepadały.
+    let old = ops::save_as(&mut e.store, &panel, "stara kopia").unwrap();
+    assert!(e.store.detail_line(old).unwrap().items.is_empty());
+    assert!(e.store.detail_lists(old).unwrap().is_empty());
+
+    let (copy, skipped) = ops::save_playlist_as(&mut e.store, Some(src), &panel, "Kopia").unwrap();
+    assert_eq!(skipped, 0);
+    assert_eq!(e.store.playlist(copy).unwrap().unwrap().name, "Kopia");
+    // Pliki z pauzami i opisami części.
+    let items = e.store.items(copy).unwrap();
+    assert_eq!(
+        items.iter().map(|i| i.media).collect::<Vec<_>>(),
+        vec![e.a, e.b]
+    );
+    assert_eq!(e.store.pause_overrides(items[0].id).unwrap().len(), 1);
+    assert_eq!(
+        e.store.part_notes(items[0].id).unwrap(),
+        vec![PartNote {
+            at: PartNote::anchor_of(parts[0]),
+            text: "Dialog 1".into()
+        }]
+    );
+    // Linia szczegółowa jak w źródle (zakresy, przerwy).
+    let line_of = |store: &tp_store::Store, pl| {
+        store
+            .detail_line(pl)
+            .unwrap()
+            .items
+            .iter()
+            .map(|i| (i.recording.as_str().to_owned(), i.range, i.gap_after_ms))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(line_of(&e.store, copy), line_of(&e.store, src));
+    // Zapisane listy w tej samej kolejności, z tą samą zawartością i znacznikiem Start.
+    let lists = |store: &tp_store::Store, pl| {
+        store
+            .detail_lists(pl)
+            .unwrap()
+            .into_iter()
+            .map(|l| {
+                let start = l.line.start.map(|s| {
+                    let i = l.line.items.iter().position(|it| it.id == s.item).unwrap();
+                    (i, s.at)
+                });
+                let parts: Vec<_> = l
+                    .line
+                    .items
+                    .iter()
+                    .map(|i| (i.range, i.gap_after_ms))
+                    .collect();
+                (l.name, parts, start)
+            })
+            .collect::<Vec<_>>()
+    };
+    let copied = lists(&e.store, copy);
+    assert_eq!(copied, lists(&e.store, src));
+    assert_eq!(copied.len(), 2);
+    assert_eq!(copied[0].2, Some((1, 400)));
+    // Kopia bez historii, źródło bez zmian.
+    assert_eq!(e.store.history_status(copy).unwrap().undo_steps, 0);
+    assert_eq!(e.store.detail_lists(src).unwrap().len(), 2);
+
+    // Bez otwartej playlisty – same pliki.
+    let (plain, _) = ops::save_playlist_as(&mut e.store, None, &panel, "Pliki").unwrap();
+    assert_eq!(e.store.items(plain).unwrap().len(), 2);
+}
+
 #[test]
 fn wyslij_do_playlisty_pozycje_i_samo_nagranie() {
     let mut e = env();
