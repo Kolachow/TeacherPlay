@@ -441,6 +441,7 @@ Legenda effort: **low** mechaniczne (szkielety, konfiguracja, tłumaczenia wedł
 | | Uwagi po drugim teście 1.1: dymek zamiast komunikatu w widmie, zmiana szerokości paneli (§13 uwagi 13–14) | `ui-dev` | Opus 5.5 | medium |
 | | Uwagi po drugim teście 1.1: pozostałe komunikaty jako dymek, przycisk czyszczenia linii (§13 uwagi 15–16) | `ui-dev` | Opus 5.5 | medium |
 | | Położenie i krycie dymka (§13 uwaga 17) | `ui-dev` | Opus 5.5 | medium |
+| | Przegląd zmian po teście 1.1 (wgpu i DLL, migracja 4, import `.tpplaylist` v3, „Zapisz jako…”, dymki) | `reviewer` | Opus 5.5 | high |
 | | Wydanie 1.1.0: build, podpis, publikacja, test aktualizacji 1.0.x → 1.1.0 | `release-eng` + autor | Opus 5.5 | medium |
 
 Od 9.12.2026 (decyzja autora) wszystkie zadania wykonuje Opus 5.5; effort według legendy.

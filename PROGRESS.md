@@ -82,6 +82,7 @@
   - [ ] Wydanie 1.1.0 i test aktualizacji
 
 ## Decyzje autora (10.12.2026)
+- Wydanie 1.1.0 (11.12.2026): autor zaakceptował test 1.1 w oknie (uwagi 1–17) i zlecił **przegląd zmian po teście, a potem wydanie 1.1.0** – build, podpis jego certyfikatem przez zalogowany SimplySign i publikację na GitHubie (zgoda dotyczy tego wydania).
 - Po rundzie 1 uwag (10.12.2026): próba renderera **wgpu (DirectX 12)** zamiast glow (przywieszanie przy maksymalizacji to blokady sterownika OpenGL); przerwa po bloku dodanym do linii przy niezaznaczonej pauzie za nim = **0,6 s** (jak w kodzie).
 - Uwagi po teście 1.1 w oknie (10.12.2026): 11 punktów w PLAN.md §13. Przeciąganie po „Wykryj części”: każda wykryta część osobno, a wykryta część złożona z kilku mniejszych przechodzi jako cała grupa (decyzja autora).
 - Wersja 1.1 (Faza 9, PLAN.md §13): autor w „O programie” – **Mariusz Kolasiński**; przewijanie klikiem na **linijce czasu** (klik w widmo zaznacza część); linia szczegółowa przyjmuje części **z różnych nagrań**, zapis z playlistą i cofanie Ctrl+Z; nowy wygląd – **najpierw 3 makiety** w Canva do wyboru.
