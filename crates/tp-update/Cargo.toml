@@ -1,0 +1,28 @@
+[package]
+name = "tp-update"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+# Automatyczna aktualizacja (PLAN.md §4.2): GitHub Releases, SHA-256, Authenticode,
+# bezpieczne rozpakowanie i atomowe przełączenie wersji przez `current.json` launchera.
+# HTTP przez systemowy WinHTTP (TLS Windows, ustawienia proxy systemu) – bez nowych
+# zależności z kryptografią.
+
+[dependencies]
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.11.0"
+tp-launcher = { path = "../tp-launcher" }
+zip = { version = "9", default-features = false, features = ["deflate"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Networking_WinHttp",
+    "Win32_Storage_FileSystem",
+] }
+
+[dev-dependencies]
+tempfile = "3.27.0"
