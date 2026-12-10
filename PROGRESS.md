@@ -77,6 +77,7 @@
     - [ ] Tłumaczenia nowych tekstów – `translator`, medium; pełne testy
       - `translator`, 10.12.2026: ES/IT/FR/DE po 12 kluczy (8 nowych z rundy 2, nowy `dl-empty`, 3 × `history-part-note-*`); PL/EN: 3 × `history-part-note-*` małą literą w formie wpisu historii (jak `history-detail-*`); `tp-i18n`, `i18n_keys`, `layout_overlap` – OK
   - [x] Uwagi po drugim teście 1.1 (PLAN.md §13 uwagi 13–14): dymek przy usuwaniu z biblioteki, zmiana szerokości panelu „Playlisty” – `ui-dev`, medium, 10.12.2026; notatka „Notatki Fazy 9 – uwagi po drugim teście”
+  - [ ] Pozostałe komunikaty jako dymek i przycisk czyszczenia linii szczegółowej (PLAN.md §13 uwagi 15–16) – `ui-dev`, medium
   - [ ] Wydanie 1.1.0 i test aktualizacji
 
 ## Decyzje autora (10.12.2026)
