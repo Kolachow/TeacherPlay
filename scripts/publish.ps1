@@ -107,6 +107,9 @@ try {
         if (-not $info) { Stop-Release 'brak build-info.json' }
         if ($info.version -ne $Version) { Stop-Release "build-info.json opisuje wersję $($info.version)" }
         if (-not $info.signed) { Stop-Release 'build-info.json: wydanie nie przeszło sign.ps1' }
+        if ($info.PSObject.Properties['dirty'] -and $info.dirty) {
+            Stop-Release 'build-info.json: wydanie zbudowano z niezatwierdzonymi zmianami - zrób commit i zbuduj ponownie (build-release.ps1 -Force), potem sign.ps1'
+        }
         Write-Ok 'build-info.json zgodny'
     }
     Test-Step { Assert-ProductVersion $app $Version }

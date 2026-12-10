@@ -133,6 +133,10 @@ try {
     }
     $info = Get-Content -LiteralPath $infoPath -Raw -Encoding UTF8 | ConvertFrom-Json
     if ($info.version -ne $Version) { Stop-Release "build-info.json opisuje wersję $($info.version), nie $Version" }
+    if ($info.PSObject.Properties['dirty'] -and $info.dirty) {
+        $msg = 'wydanie zbudowano z niezatwierdzonymi zmianami (build-info.json: dirty) - publish.ps1 go odrzuci. Zrób commit i: .\scripts\build-release.ps1 -Version ' + $Version + ' -Force'
+        if ($DryRun) { Write-Warn2 $msg } else { Stop-Release $msg }
+    }
     Assert-ProductVersion $app $Version
     Assert-ProductVersion $launcher $Version
 
