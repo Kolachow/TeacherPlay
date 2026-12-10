@@ -1,0 +1,27 @@
+TeacherPlay graphics - licence
+==============================
+
+Copyright (c) 2026 The TeacherPlay authors (https://github.com/Kolachow/TeacherPlay)
+
+The graphics in this directory (assets/: logo, application icon, installer
+images, banner) and the button icons in crates/tp-app/assets/icons/ are licensed
+under the Creative Commons Attribution-ShareAlike 4.0 International licence
+(CC BY-SA 4.0).
+
+  Summary:    https://creativecommons.org/licenses/by-sa/4.0/
+  Legal code: https://creativecommons.org/licenses/by-sa/4.0/legalcode
+
+You may share and adapt these graphics for any purpose, provided that you give
+appropriate credit ("TeacherPlay authors"), link to the licence, indicate if
+changes were made, and distribute your contributions under the same licence.
+
+The graphics are original works of the TeacherPlay project: AI-generated images
+and own shapes created in Canva, without premium library elements or stock
+templates (PLAN.md section 7.1; sources listed in assets/canva-sources.md).
+
+CC BY-SA 4.0 is one-way compatible with GPL-3.0, so the graphics may be built
+into the TeacherPlay program, which as a whole is licensed under
+GPL-3.0-or-later (see LICENSE in the repository root).
+
+The source code of TeacherPlay is not covered by this file; it is licensed
+under GPL-3.0-or-later.
