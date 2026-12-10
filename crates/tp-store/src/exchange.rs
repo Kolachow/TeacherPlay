@@ -1,0 +1,912 @@
+//! Import i eksport playlist: plik `.tpplaylist` (PLAN.md §3.3 „Import/eksport playlist”).
+//!
+//! # Format (wersja 1)
+//!
+//! Archiwum ZIP:
+//! - `playlist.json` (UTF-8) – dokument opisany przez [`FORMAT_NAME`], [`FORMAT_VERSION`]:
+//!   `{ "format": "tpplaylist", "version": 1, "app_version": "…", "name": "…", "items": [ … ] }`.
+//!   Pozycja: `{ "title": "…"|null, "sha256": "<64 znaki hex>", "ext": "mp3", "original_name":
+//!   "…", "size_bytes": 123, "pauses": [ {"at": ramka, "action": "skip"} |
+//!   {"at": ramka, "action": "length", "ms": 2500} ], "markers": [ {"at": ramka, "label": "…",
+//!   "color": 16711680|null} ] }`. Ramki są w ramkach źródła (jak w bazie).
+//! - `audio/<sha256>.<ext>` – opcjonalnie nagrania (tryb [`ExportMode::WithRecordings`]),
+//!   zapisane bez kompresji (dźwięk jest już skompresowany).
+//!
+//! Nowsza wersja formatu z dodatkowymi polami wczytuje się bez nich (nieznane pola są
+//! pomijane); wersja większa niż [`FORMAT_VERSION`] jest odrzucana z [`Error::PlaylistFileTooNew`].
+//!
+//! # Bezpieczeństwo importu (plik może pochodzić od kogokolwiek)
+//!
+//! - Nazwy wpisów archiwum nigdy nie są ścieżkami: czytane są tylko wpisy o nazwach zbudowanych
+//!   z zatwierdzonego hasha i rozszerzenia (`audio/<sha256>.<ext>`), więc `..\` i ścieżki
+//!   bezwzględne nie mają jak zadziałać. Pliki trafiają do biblioteki pod nazwą z hasha treści.
+//! - Limity ([`ImportLimits`]): rozmiar archiwum, liczba wpisów, `playlist.json`, liczba pozycji,
+//!   pauz i znaczników, rozmiar jednego nagrania i wszystkich razem. Dane są czytane z twardym
+//!   limitem bajtów, a nie według rozmiaru zadeklarowanego w nagłówku (ochrona przed „zip bomb”).
+//! - Tylko dźwięk: rozszerzenie pozycji musi być jednym z obsługiwanych formatów audio; wideo
+//!   odrzuca cały import ([`Error::VideoNotSupported`]).
+//! - Nagranie z archiwum jest przyjmowane tylko wtedy, gdy SHA-256 jego treści zgadza się z
+//!   hashem w nazwie; inaczej jest pomijane (ostrzeżenie), a pozycja dostaje nagranie „brakujące”.
+//! - Teksty są oczyszczane ze znaków sterujących i przycinane; nieprawidłowe pauzy i znaczniki
+//!   są pomijane z ostrzeżeniem.
+//!
+//! # Dopasowanie nagrań
+//!
+//! Po hashu: nagranie już obecne w bibliotece jest używane bez kopiowania. Brakujące, a obecne
+//! w archiwum, trafia do biblioteki. Brakujące i nieobecne w archiwum (eksport „tylko
+//! modyfikacje” na innym komputerze) dostaje wpis w bibliotece **bez pliku** – pozycja i jej
+//! modyfikacje są zachowane, a ponowny import pliku o tej samej treści ([`Store::import_file`])
+//! samoczynnie uzupełnia plik. Takie nagrania wypisuje [`ImportReport::missing`] i
+//! [`Store::missing_media`].
+
+use std::collections::{BTreeMap, HashMap};
+use std::fs::File;
+use std::io::{BufReader, BufWriter, Read, Write};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use rusqlite::{params, Connection, Transaction, TransactionBehavior};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use tp_core::{PauseAction, PauseOverride};
+use zip::result::ZipError;
+use zip::write::SimpleFileOptions;
+use zip::{CompressionMethod, ZipArchive, ZipWriter};
+
+use crate::command::{Edit, Run};
+use crate::db::{now_ms, Store};
+use crate::error::{Error, Result};
+use crate::library::{AudioKind, MediaId};
+use crate::model::{NewMarker, PlaylistId};
+use crate::playlist::{insert_playlist, normalize_playlist_name};
+
+/// Wartość pola `format` w `playlist.json`.
+pub const FORMAT_NAME: &str = "tpplaylist";
+/// Bieżąca (i najnowsza obsługiwana) wersja formatu.
+pub const FORMAT_VERSION: u32 = 1;
+/// Zalecane rozszerzenie pliku.
+pub const FILE_EXTENSION: &str = "tpplaylist";
+
+const JSON_ENTRY: &str = "playlist.json";
+const MAX_TITLE_CHARS: usize = 500;
+const MAX_LABEL_CHARS: usize = 500;
+const MAX_FILE_NAME_CHARS: usize = 255;
+
+// ---------------------------------------------------------------------------------------------
+// Dokument JSON
+// ---------------------------------------------------------------------------------------------
+
+#[derive(Serialize, Deserialize)]
+struct Header {
+    format: String,
+    version: u32,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Doc {
+    format: String,
+    version: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    app_version: Option<String>,
+    name: String,
+    #[serde(default)]
+    items: Vec<ItemDoc>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct ItemDoc {
+    #[serde(default)]
+    title: Option<String>,
+    sha256: String,
+    ext: String,
+    #[serde(default)]
+    original_name: String,
+    #[serde(default)]
+    size_bytes: u64,
+    #[serde(default)]
+    pauses: Vec<PauseDoc>,
+    #[serde(default)]
+    markers: Vec<MarkerDoc>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct PauseDoc {
+    at: u64,
+    action: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    ms: Option<u32>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct MarkerDoc {
+    at: u64,
+    #[serde(default)]
+    label: String,
+    #[serde(default)]
+    color: Option<u32>,
+}
+
+// ---------------------------------------------------------------------------------------------
+// Typy publiczne
+// ---------------------------------------------------------------------------------------------
+
+/// Co trafia do pliku `.tpplaylist`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ExportMode {
+    /// Tylko `playlist.json` (nazwy, kolejność, pauzy, znaczniki) – mały plik; nagrania
+    /// dopasowywane po hashu przy imporcie.
+    ModificationsOnly,
+    /// Dodatkowo pliki audio (każde nagranie raz).
+    WithRecordings,
+}
+
+/// Wynik eksportu.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExportReport {
+    pub items: usize,
+    /// Liczba plików audio zapisanych w archiwum.
+    pub recordings_included: usize,
+    /// Hashe nagrań, których pliku brakowało w bibliotece (nie trafiły do archiwum).
+    pub recordings_missing: Vec<String>,
+}
+
+/// Limity chroniące przed złośliwym lub błędnym plikiem (patrz opis modułu).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ImportLimits {
+    pub max_archive_bytes: u64,
+    pub max_entries: usize,
+    pub max_json_bytes: u64,
+    pub max_items: usize,
+    /// Łączna liczba pauz i znaczników we wszystkich pozycjach.
+    pub max_modifications: usize,
+    pub max_recording_bytes: u64,
+    pub max_total_recording_bytes: u64,
+}
+
+impl Default for ImportLimits {
+    fn default() -> Self {
+        const GIB: u64 = 1 << 30;
+        Self {
+            max_archive_bytes: 4 * GIB,
+            max_entries: 10_000,
+            max_json_bytes: 8 << 20,
+            max_items: 5_000,
+            max_modifications: 500_000,
+            max_recording_bytes: GIB,
+            max_total_recording_bytes: 4 * GIB,
+        }
+    }
+}
+
+/// Nagranie, którego pliku nie ma w bibliotece po imporcie.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MissingRecording {
+    pub sha256: String,
+    pub original_name: String,
+}
+
+/// Rzecz pominięta lub poprawiona podczas importu (import się udał).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ImportWarning {
+    /// Pominięto nieprawidłową pauzę pozycji o tym numerze (od 0).
+    InvalidPause { item: usize },
+    /// Pominięto nieprawidłowy znacznik pozycji o tym numerze (od 0).
+    InvalidMarker { item: usize },
+    /// Treść nagrania z archiwum nie zgadza się z hashem – pominięto.
+    RecordingCorrupt { sha256: String },
+    /// Nagranie z archiwum przekracza limit rozmiaru – pominięto.
+    RecordingTooLarge { sha256: String },
+    /// Nagrania z archiwum nie dało się odczytać (np. zaszyfrowane) – pominięto.
+    RecordingUnreadable { sha256: String },
+}
+
+/// Wynik importu.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ImportReport {
+    /// Nowa playlista (bez historii cofania).
+    pub playlist: PlaylistId,
+    pub name: String,
+    pub items: usize,
+    /// Nagrania skopiowane z archiwum do biblioteki.
+    pub recordings_added: usize,
+    /// Nagrania, które już były w bibliotece.
+    pub recordings_present: usize,
+    /// Nagrania bez pliku w bibliotece (do wskazania ręcznie – patrz opis modułu).
+    pub missing: Vec<MissingRecording>,
+    pub warnings: Vec<ImportWarning>,
+}
+
+// ---------------------------------------------------------------------------------------------
+// Narzędzia
+// ---------------------------------------------------------------------------------------------
+
+fn zip_err(path: &Path, e: ZipError) -> Error {
+    match e {
+        ZipError::Io(e) => io_err(path, e),
+        other => Error::InvalidPlaylistFile(other.to_string()),
+    }
+}
+
+/// Błąd danych w środku archiwum (CRC, ucięty strumień) to uszkodzony plik, nie błąd dysku.
+fn io_err(path: &Path, e: std::io::Error) -> Error {
+    use std::io::ErrorKind::{InvalidData, UnexpectedEof};
+    if matches!(e.kind(), InvalidData | UnexpectedEof) {
+        Error::InvalidPlaylistFile(e.to_string())
+    } else {
+        Error::io(path, e)
+    }
+}
+
+fn to_hex(bytes: &[u8]) -> String {
+    use std::fmt::Write as _;
+    bytes
+        .iter()
+        .fold(String::with_capacity(bytes.len() * 2), |mut s, b| {
+            let _ = write!(s, "{b:02x}");
+            s
+        })
+}
+
+fn is_sha256_hex(s: &str) -> bool {
+    s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+/// Usuwa znaki sterujące, przycina spacje i długość (w znakach).
+fn clean_text(s: &str, max_chars: usize) -> String {
+    let cleaned: String = s.chars().filter(|c| !c.is_control()).collect();
+    cleaned.trim().chars().take(max_chars).collect()
+}
+
+/// Nazwa wyłącznie do wyświetlania: ostatni element ścieżki, oczyszczony.
+fn display_name(raw: &str) -> String {
+    let last = raw.rsplit(['/', '\\']).next().unwrap_or("");
+    clean_text(last, MAX_FILE_NAME_CHARS)
+}
+
+fn audio_entry_name(sha: &str, kind: AudioKind) -> String {
+    format!("audio/{sha}.{}", kind.extension())
+}
+
+fn unique_suffix() -> u64 {
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    COUNTER.fetch_add(1, Ordering::Relaxed)
+}
+
+/// Plik tymczasowy usuwany przy porzuceniu, chyba że został przeniesiony (`keep`).
+struct TempFile {
+    path: PathBuf,
+    keep: bool,
+}
+
+impl TempFile {
+    fn new(dir: &Path, prefix: &str) -> Self {
+        Self {
+            path: dir.join(format!(
+                ".{prefix}-{}-{}.tmp",
+                std::process::id(),
+                unique_suffix()
+            )),
+            keep: false,
+        }
+    }
+}
+
+impl Drop for TempFile {
+    fn drop(&mut self) {
+        if !self.keep {
+            let _ = std::fs::remove_file(&self.path);
+        }
+    }
+}
+
+/// Kopiuje z limitem bajtów, licząc hash. `Ok(None)` = źródło dłuższe niż `limit`.
+fn copy_limited(
+    src: &mut impl Read,
+    dst: &mut impl Write,
+    hasher: &mut Sha256,
+    limit: u64,
+) -> std::io::Result<Option<u64>> {
+    let mut buf = vec![0u8; 256 * 1024];
+    let mut total = 0u64;
+    loop {
+        let n = match src.read(&mut buf) {
+            Ok(0) => return Ok(Some(total)),
+            Ok(n) => n,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        };
+        total += n as u64;
+        if total > limit {
+            return Ok(None);
+        }
+        hasher.update(&buf[..n]);
+        dst.write_all(&buf[..n])?;
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Eksport
+// ---------------------------------------------------------------------------------------------
+
+impl Store {
+    /// Zapisuje playlistę do pliku `.tpplaylist` (ZIP). Plik powstaje obok docelowego pod nazwą
+    /// tymczasową i jest przenoszony na miejsce po zakończeniu, więc przerwany eksport nie
+    /// niszczy istniejącego pliku. Playlista i biblioteka nie są zmieniane.
+    pub fn export_playlist(
+        &self,
+        playlist: PlaylistId,
+        dest: &Path,
+        mode: ExportMode,
+    ) -> Result<ExportReport> {
+        let record = self.playlist(playlist)?.ok_or(Error::NotFound {
+            what: "playlista",
+            id: playlist.0,
+        })?;
+        let items = self.items(playlist)?;
+
+        let mut docs = Vec::with_capacity(items.len());
+        // Nagrania do dołączenia, każde raz, w kolejności pierwszego użycia.
+        let mut recordings: Vec<(String, AudioKind, PathBuf, u64)> = Vec::new();
+        let mut missing = Vec::new();
+        for item in &items {
+            let media = self.media(item.media)?.ok_or(Error::MediaNotFound)?;
+            docs.push(ItemDoc {
+                title: item.title.clone(),
+                sha256: media.sha256.clone(),
+                ext: media.kind.extension().to_owned(),
+                original_name: media.original_name.clone(),
+                size_bytes: media.size_bytes,
+                pauses: self
+                    .pause_overrides(item.id)?
+                    .into_iter()
+                    .map(|o| match o.action {
+                        PauseAction::Skip => PauseDoc {
+                            at: o.at,
+                            action: "skip".into(),
+                            ms: None,
+                        },
+                        PauseAction::Length { ms } => PauseDoc {
+                            at: o.at,
+                            action: "length".into(),
+                            ms: Some(ms),
+                        },
+                    })
+                    .collect(),
+                markers: self
+                    .markers(item.id)?
+                    .into_iter()
+                    .map(|m| MarkerDoc {
+                        at: m.at,
+                        label: m.label,
+                        color: m.color,
+                    })
+                    .collect(),
+            });
+            if mode == ExportMode::WithRecordings
+                && !recordings.iter().any(|r| r.0 == media.sha256)
+                && !missing.contains(&media.sha256)
+            {
+                let path = self.media_path(&media);
+                if path.is_file() {
+                    recordings.push((media.sha256.clone(), media.kind, path, media.size_bytes));
+                } else {
+                    missing.push(media.sha256.clone());
+                }
+            }
+        }
+        let doc = Doc {
+            format: FORMAT_NAME.into(),
+            version: FORMAT_VERSION,
+            app_version: Some(env!("CARGO_PKG_VERSION").into()),
+            name: record.name,
+            items: docs,
+        };
+
+        let file_name = dest
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "playlist".into());
+        let dir = match dest.parent() {
+            Some(p) if !p.as_os_str().is_empty() => p.to_path_buf(),
+            _ => PathBuf::from("."),
+        };
+        let mut tmp = TempFile::new(&dir, &format!("{file_name}-export"));
+        write_archive(&tmp.path, &doc, &recordings)?;
+        std::fs::rename(&tmp.path, dest).map_err(|e| Error::io(dest, e))?;
+        tmp.keep = true;
+
+        Ok(ExportReport {
+            items: items.len(),
+            recordings_included: recordings.len(),
+            recordings_missing: missing,
+        })
+    }
+}
+
+fn write_archive(
+    path: &Path,
+    doc: &Doc,
+    recordings: &[(String, AudioKind, PathBuf, u64)],
+) -> Result<()> {
+    let file = File::create(path).map_err(|e| Error::io(path, e))?;
+    let mut zip = ZipWriter::new(BufWriter::new(file));
+    let json = serde_json::to_vec_pretty(doc)
+        .map_err(|e| Error::InvalidData(format!("zapis playlisty: {e}")))?;
+    zip.start_file(
+        JSON_ENTRY,
+        SimpleFileOptions::default().compression_method(CompressionMethod::Deflated),
+    )
+    .map_err(|e| zip_err(path, e))?;
+    zip.write_all(&json).map_err(|e| Error::io(path, e))?;
+
+    for (sha, kind, src, size) in recordings {
+        let options = SimpleFileOptions::default()
+            .compression_method(CompressionMethod::Stored)
+            .large_file(*size >= u64::from(u32::MAX) / 2);
+        zip.start_file(audio_entry_name(sha, *kind), options)
+            .map_err(|e| zip_err(path, e))?;
+        let mut input = BufReader::new(File::open(src).map_err(|e| Error::io(src, e))?);
+        std::io::copy(&mut input, &mut zip).map_err(|e| Error::io(src, e))?;
+    }
+    let writer = zip.finish().map_err(|e| zip_err(path, e))?;
+    let file = writer
+        .into_inner()
+        .map_err(|e| Error::io(path, e.into_error()))?;
+    file.sync_all().map_err(|e| Error::io(path, e))?;
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------------------------
+// Import
+// ---------------------------------------------------------------------------------------------
+
+/// Zwalidowana pozycja gotowa do wstawienia.
+struct PlannedItem {
+    title: Option<String>,
+    media: usize,
+    overrides: Vec<PauseOverride>,
+    markers: Vec<NewMarker>,
+}
+
+/// Zwalidowane nagranie opisane w pliku (każdy hash raz).
+struct MediaSpec {
+    sha: String,
+    kind: AudioKind,
+    name: String,
+}
+
+struct Plan {
+    name: String,
+    items: Vec<PlannedItem>,
+    media: Vec<MediaSpec>,
+    warnings: Vec<ImportWarning>,
+}
+
+impl Store {
+    /// Importuje `.tpplaylist` z domyślnymi limitami ([`ImportLimits::default`]) jako nową
+    /// playlistę. Patrz opis modułu: bezpieczeństwo i dopasowanie nagrań.
+    ///
+    /// Wpisy nagrań, playlista i pozycje powstają w jednej transakcji, bez historii cofania
+    /// (import nie jest krokiem cofania). Przy błędzie nie zostaje ani playlista, ani nowe
+    /// nagrania, ani ich pliki. Rozmiar nagrania w bazie to rzeczywisty rozmiar pliku, nie
+    /// `size_bytes` z `playlist.json`.
+    pub fn import_playlist(&mut self, path: &Path) -> Result<ImportReport> {
+        self.import_playlist_with(path, &ImportLimits::default())
+    }
+
+    pub fn import_playlist_with(
+        &mut self,
+        path: &Path,
+        limits: &ImportLimits,
+    ) -> Result<ImportReport> {
+        let file = File::open(path).map_err(|e| Error::io(path, e))?;
+        let len = file.metadata().map_err(|e| Error::io(path, e))?.len();
+        if len > limits.max_archive_bytes {
+            return Err(Error::PlaylistFileTooLarge("rozmiar pliku"));
+        }
+        let mut zip = ZipArchive::new(BufReader::new(file)).map_err(|e| zip_err(path, e))?;
+        if zip.len() > limits.max_entries {
+            return Err(Error::PlaylistFileTooLarge("liczba wpisów archiwum"));
+        }
+        let doc = read_doc(&mut zip, path, limits)?;
+        let fallback_name = path
+            .file_stem()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let plan = validate(doc, &fallback_name, limits)?;
+
+        let mut placed: Vec<PathBuf> = Vec::new();
+        let result = self.import_plan(&mut zip, path, limits, plan, &mut placed);
+        if result.is_err() {
+            // Transakcja wycofana – pliki położone przez ten import też znikają.
+            for p in &placed {
+                let _ = std::fs::remove_file(p);
+            }
+        }
+        result
+    }
+
+    /// Import w trzech etapach (przegląd Fazy 7, D5/D6):
+    /// 1. nagrania nieobecne w bibliotece są wypakowywane do plików tymczasowych i sprawdzane
+    ///    (hash, limity) – baza bez zmian;
+    /// 2. sprawdzone pliki trafiają pod nazwy `<sha256>.<ext>`; ścieżki plików, których
+    ///    wcześniej nie było, trafiają do `placed` (wołający usuwa je przy błędzie);
+    /// 3. jedna transakcja: wpisy `media` (rozmiar = rzeczywisty rozmiar pliku, bez pliku 0),
+    ///    playlista i pozycje z modyfikacjami, bez historii cofania.
+    fn import_plan(
+        &self,
+        zip: &mut ZipArchive<BufReader<File>>,
+        path: &Path,
+        limits: &ImportLimits,
+        plan: Plan,
+        placed: &mut Vec<PathBuf>,
+    ) -> Result<ImportReport> {
+        let Plan {
+            name,
+            items,
+            media,
+            mut warnings,
+        } = plan;
+
+        // 1. Dopasowanie i wypakowanie.
+        let mut resolved = Vec::with_capacity(media.len());
+        let mut recordings_added = 0;
+        let mut recordings_present = 0;
+        let mut missing = Vec::new();
+        let mut total_bytes = 0u64;
+        for spec in &media {
+            let existing = self.media_by_hash(&spec.sha)?;
+            if let Some(rec) = &existing {
+                if self.media_path(rec).is_file() {
+                    recordings_present += 1;
+                    resolved.push(Resolved {
+                        existing: Some(rec.id),
+                        target: None,
+                        file: None,
+                    });
+                    continue;
+                }
+            }
+            // Nagranie nieobecne (albo wpis bez pliku): spróbuj wziąć je z archiwum.
+            let file = extract_recording(
+                self,
+                zip,
+                path,
+                spec,
+                limits,
+                &mut total_bytes,
+                &mut warnings,
+            )?;
+            if file.is_some() {
+                recordings_added += 1;
+            } else {
+                missing.push(MissingRecording {
+                    sha256: spec.sha.clone(),
+                    original_name: existing
+                        .as_ref()
+                        .map_or_else(|| spec.name.clone(), |r| r.original_name.clone()),
+                });
+            }
+            let target = match &existing {
+                Some(rec) => self.media_path(rec),
+                None => self.dirs().library_dir().join(format!(
+                    "{}.{}",
+                    spec.sha,
+                    spec.kind.extension()
+                )),
+            };
+            resolved.push(Resolved {
+                existing: existing.map(|r| r.id),
+                target: Some(target),
+                file,
+            });
+        }
+
+        // 2. Pliki na miejsce (przed transakcją: przerwanie zostawia najwyżej plik bez wpisu,
+        //    który ponowny import tej treści wykorzysta).
+        let mut sizes = Vec::with_capacity(resolved.len());
+        for r in &mut resolved {
+            let size = match (r.file.take(), &r.target) {
+                (Some(extracted), Some(target)) => {
+                    let fresh = !target.exists();
+                    place_file(extracted.tmp, target)?;
+                    if fresh {
+                        placed.push(target.clone());
+                    }
+                    Some(extracted.size)
+                }
+                _ => None,
+            };
+            sizes.push(size);
+        }
+
+        // 3. Jedna transakcja.
+        let tx = Transaction::new_unchecked(self.conn(), TransactionBehavior::Immediate)?;
+        let mut ids = Vec::with_capacity(resolved.len());
+        for ((spec, r), size) in media.iter().zip(&resolved).zip(&sizes) {
+            let id = match (r.existing, size) {
+                (Some(id), Some(size)) => {
+                    tx.execute(
+                        "UPDATE media SET size_bytes = ?1 WHERE id = ?2",
+                        params![size_to_sql(*size)?, id.0],
+                    )?;
+                    id
+                }
+                (Some(id), None) => id,
+                (None, size) => insert_media(&tx, spec, size.unwrap_or(0))?,
+            };
+            ids.push(id);
+        }
+        let playlist = insert_playlist(&tx, &name)?;
+        let item_count = items.len();
+        let mut run = Run::default();
+        for it in items {
+            Edit::AddItem {
+                media: ids[it.media],
+                title: it.title,
+                index: None,
+                overrides: it.overrides,
+                markers: it.markers,
+            }
+            .run(&tx, playlist, &mut run)?;
+        }
+        // Import nie jest krokiem cofania – zmiany nie trafiają do `undo_log`.
+        tx.commit()?;
+
+        Ok(ImportReport {
+            playlist,
+            name,
+            items: item_count,
+            recordings_added,
+            recordings_present,
+            missing,
+            warnings,
+        })
+    }
+}
+
+/// Nagranie z pliku po dopasowaniu do biblioteki.
+struct Resolved {
+    /// Wpis w bazie (`None` – nowe nagranie).
+    existing: Option<MediaId>,
+    /// Docelowy plik w bibliotece (`None` – plik już jest).
+    target: Option<PathBuf>,
+    /// Sprawdzony plik z archiwum.
+    file: Option<Extracted>,
+}
+
+/// Nagranie wypakowane z archiwum i sprawdzone.
+struct Extracted {
+    tmp: TempFile,
+    /// Rzeczywisty rozmiar w bajtach (a nie `size_bytes` z `playlist.json`).
+    size: u64,
+}
+
+fn size_to_sql(size: u64) -> Result<i64> {
+    i64::try_from(size).map_err(|_| Error::InvalidData("plik za duży".into()))
+}
+
+fn read_doc(
+    zip: &mut ZipArchive<BufReader<File>>,
+    path: &Path,
+    limits: &ImportLimits,
+) -> Result<Doc> {
+    let mut entry = zip.by_name(JSON_ENTRY).map_err(|e| match e {
+        ZipError::FileNotFound => Error::InvalidPlaylistFile(format!("brak {JSON_ENTRY}")),
+        e => zip_err(path, e),
+    })?;
+    if entry.size() > limits.max_json_bytes {
+        return Err(Error::PlaylistFileTooLarge(JSON_ENTRY));
+    }
+    let mut buf = Vec::new();
+    (&mut entry)
+        .take(limits.max_json_bytes + 1)
+        .read_to_end(&mut buf)
+        .map_err(|e| io_err(path, e))?;
+    if buf.len() as u64 > limits.max_json_bytes {
+        return Err(Error::PlaylistFileTooLarge(JSON_ENTRY));
+    }
+    let bad = |e: serde_json::Error| Error::InvalidPlaylistFile(format!("{JSON_ENTRY}: {e}"));
+    let header: Header = serde_json::from_slice(&buf).map_err(bad)?;
+    if header.format != FORMAT_NAME {
+        return Err(Error::InvalidPlaylistFile(
+            "to nie jest plik playlisty".into(),
+        ));
+    }
+    if header.version == 0 {
+        return Err(Error::InvalidPlaylistFile("wersja formatu 0".into()));
+    }
+    if header.version > FORMAT_VERSION {
+        return Err(Error::PlaylistFileTooNew {
+            found: header.version,
+            supported: FORMAT_VERSION,
+        });
+    }
+    serde_json::from_slice(&buf).map_err(bad)
+}
+
+fn validate(doc: Doc, fallback_name: &str, limits: &ImportLimits) -> Result<Plan> {
+    if doc.items.len() > limits.max_items {
+        return Err(Error::PlaylistFileTooLarge("liczba pozycji"));
+    }
+    let name = normalize_playlist_name(&clean_text(&doc.name, 10_000))
+        .or_else(|_| normalize_playlist_name(&clean_text(fallback_name, 200)))
+        .or_else(|_| normalize_playlist_name("playlist"))?;
+
+    let mut warnings = Vec::new();
+    let mut media: Vec<MediaSpec> = Vec::new();
+    let mut by_hash: HashMap<String, usize> = HashMap::new();
+    let mut items = Vec::with_capacity(doc.items.len());
+    let mut modifications = 0usize;
+
+    for (index, it) in doc.items.into_iter().enumerate() {
+        modifications = modifications
+            .saturating_add(it.pauses.len())
+            .saturating_add(it.markers.len());
+        if modifications > limits.max_modifications {
+            return Err(Error::PlaylistFileTooLarge("liczba pauz i znaczników"));
+        }
+        if !is_sha256_hex(&it.sha256) {
+            return Err(Error::InvalidPlaylistFile(format!(
+                "pozycja {index}: nieprawidłowy hash"
+            )));
+        }
+        let sha = it.sha256.to_ascii_lowercase();
+        // Wideo i nieznane formaty odrzucają cały plik (tylko dźwięk).
+        let kind = AudioKind::from_extension(&it.ext).map_err(|e| match e {
+            Error::UnsupportedFormat(ext) => Error::InvalidPlaylistFile(format!(
+                "pozycja {index}: nieobsługiwane rozszerzenie {:?}",
+                clean_text(&ext, 16)
+            )),
+            other => other,
+        })?;
+        let media_index = *by_hash.entry(sha.clone()).or_insert_with(|| {
+            let mut name = display_name(&it.original_name);
+            if name.is_empty() {
+                name = format!("{}.{}", &sha[..8], kind.extension());
+            }
+            media.push(MediaSpec {
+                sha: sha.clone(),
+                kind,
+                name,
+            });
+            media.len() - 1
+        });
+
+        // Ostatnia pauza dla danej ramki wygrywa (klucz bazy: pozycja + ramka).
+        let mut pauses: BTreeMap<u64, PauseAction> = BTreeMap::new();
+        for p in it.pauses {
+            let action = match (p.action.as_str(), p.ms) {
+                ("skip", _) => Some(PauseAction::Skip),
+                ("length", Some(ms)) => Some(PauseAction::Length { ms }),
+                _ => None,
+            };
+            match action {
+                Some(a) if p.at <= i64::MAX as u64 => {
+                    pauses.insert(p.at, a);
+                }
+                _ => warnings.push(ImportWarning::InvalidPause { item: index }),
+            }
+        }
+        let mut markers = Vec::with_capacity(it.markers.len());
+        for m in it.markers {
+            if m.at > i64::MAX as u64 {
+                warnings.push(ImportWarning::InvalidMarker { item: index });
+                continue;
+            }
+            markers.push(NewMarker {
+                at: m.at,
+                label: clean_text(&m.label, MAX_LABEL_CHARS),
+                color: m.color.filter(|c| *c <= 0x00FF_FFFF),
+            });
+        }
+        let title = it
+            .title
+            .map(|t| clean_text(&t, MAX_TITLE_CHARS))
+            .filter(|t| !t.is_empty());
+        items.push(PlannedItem {
+            title,
+            media: media_index,
+            overrides: pauses
+                .into_iter()
+                .map(|(at, action)| PauseOverride { at, action })
+                .collect(),
+            markers,
+        });
+    }
+    Ok(Plan {
+        name,
+        items,
+        media,
+        warnings,
+    })
+}
+
+/// Czyta `audio/<hash>.<ext>` z archiwum do pliku tymczasowego w bibliotece, weryfikując hash
+/// i limity. `Ok(None)` = nagrania nie ma lub nie nadaje się do użycia (ostrzeżenie, jeśli było
+/// w archiwum).
+fn extract_recording(
+    store: &Store,
+    zip: &mut ZipArchive<BufReader<File>>,
+    path: &Path,
+    spec: &MediaSpec,
+    limits: &ImportLimits,
+    total: &mut u64,
+    warnings: &mut Vec<ImportWarning>,
+) -> Result<Option<Extracted>> {
+    let Some(index) = zip.index_for_name(&audio_entry_name(&spec.sha, spec.kind)) else {
+        return Ok(None);
+    };
+    let sha = spec.sha.clone();
+    let mut entry = match zip.by_index(index) {
+        Ok(e) if !e.is_dir() => e,
+        Ok(_) => return Ok(None),
+        Err(ZipError::Io(e)) => return Err(io_err(path, e)),
+        Err(_) => {
+            warnings.push(ImportWarning::RecordingUnreadable { sha256: sha });
+            return Ok(None);
+        }
+    };
+    let budget = limits
+        .max_recording_bytes
+        .min(limits.max_total_recording_bytes.saturating_sub(*total));
+    if entry.size() > budget {
+        warnings.push(ImportWarning::RecordingTooLarge { sha256: sha });
+        return Ok(None);
+    }
+
+    let lib = store.dirs().library_dir();
+    std::fs::create_dir_all(&lib).map_err(|e| Error::io(&lib, e))?;
+    let tmp = TempFile::new(&lib, "playlist-import");
+    let mut out = BufWriter::new(File::create(&tmp.path).map_err(|e| Error::io(&tmp.path, e))?);
+    let mut hasher = Sha256::new();
+    let copied = copy_limited(&mut entry, &mut out, &mut hasher, budget);
+    let copied = match copied {
+        Ok(c) => c,
+        Err(e) if matches!(e.kind(), std::io::ErrorKind::InvalidData) => {
+            warnings.push(ImportWarning::RecordingCorrupt { sha256: sha });
+            return Ok(None);
+        }
+        Err(e) => return Err(io_err(path, e)),
+    };
+    let Some(size) = copied else {
+        // Wpis większy niż zadeklarowano w nagłówku (zip bomb) albo ponad budżet.
+        warnings.push(ImportWarning::RecordingTooLarge { sha256: sha });
+        return Ok(None);
+    };
+    let file = out
+        .into_inner()
+        .map_err(|e| Error::io(&tmp.path, e.into_error()))?;
+    file.sync_all().map_err(|e| Error::io(&tmp.path, e))?;
+    drop(file);
+    if to_hex(&hasher.finalize()) != spec.sha {
+        warnings.push(ImportWarning::RecordingCorrupt { sha256: sha });
+        return Ok(None);
+    }
+    *total += size;
+    Ok(Some(Extracted { tmp, size }))
+}
+
+/// Przenosi zweryfikowany plik tymczasowy na miejsce w bibliotece.
+fn place_file(mut tmp: TempFile, target: &Path) -> Result<()> {
+    std::fs::rename(&tmp.path, target).map_err(|e| Error::io(target, e))?;
+    tmp.keep = true;
+    Ok(())
+}
+
+/// Nowy wpis nagrania; `size` – rzeczywisty rozmiar pliku (0, gdy pliku nie ma; uzupełni go
+/// [`Store::import_file`] tej treści).
+fn insert_media(conn: &Connection, spec: &MediaSpec, size: u64) -> Result<MediaId> {
+    conn.execute(
+        "INSERT INTO media (sha256, ext, original_name, size_bytes, added_at)
+         VALUES (?1, ?2, ?3, ?4, ?5)",
+        params![
+            spec.sha,
+            spec.kind.extension(),
+            spec.name,
+            size_to_sql(size)?,
+            now_ms()
+        ],
+    )?;
+    Ok(MediaId(conn.last_insert_rowid()))
+}
