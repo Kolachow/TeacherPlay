@@ -16,7 +16,7 @@ use tp_app::layouts::{LayoutKind, PlanInput, Region, SideTab, LESSON_MIN_BUTTON}
 use tp_app::panels::{show_dialog, Dialog, FileRow, FilesPanel, PlaylistsPanel, PromptKind};
 use tp_app::settings::{ControlSettings, JumpBase, SettingsWindow};
 use tp_app::theme::Theme;
-use tp_app::update::{Banner, UpdateSettings};
+use tp_app::update::{Banner, CheckStatus, UpdateSettings};
 use tp_i18n::{I18n, Language};
 use tp_launcher::AppVersion;
 use tp_store::{FileRef, MediaId, PlaylistId, PlaylistRecord};
@@ -410,6 +410,12 @@ fn ustawienia_mieszcza_sie_w_oknie() {
         auto_locked: true,
         roll_back_to: Some("1.1.0".into()),
         restart_ready: true,
+        // Najdłuższy wynik „Sprawdź aktualizacje teraz”; sekcja „O programie” (logo,
+        // odnośniki) jest zawsze na końcu okna.
+        check: Some(CheckStatus::Available {
+            version: "1.3.0".into(),
+            reason: tp_update::BlockReason::PinnedByAdmin,
+        }),
     };
     let mut failures = Vec::new();
     for lang in Language::ALL {
@@ -446,6 +452,65 @@ fn ustawienia_mieszcza_sie_w_oknie() {
                 .fold(Rect::NOTHING, |a, b| a.union(b));
             if !area.expand(1.0).contains_rect(bounds) {
                 failures.push(format!("{lang:?} {name}: okno poza ekranem {bounds:?}"));
+            }
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "{} problemów:\n{}",
+        failures.len(),
+        failures.join("\n")
+    );
+}
+
+/// „O programie” w najwęższym oknie ustawień (240 pt) i szerszym, w 6 językach, przy
+/// 100/150/200%: logo i teksty bez nakładania i ucięcia.
+#[test]
+fn o_programie_bez_nakladania() {
+    let mut failures = Vec::new();
+    for lang in Language::ALL {
+        for ppp in [1.0f32, 1.5, 2.0] {
+            for width in [240.0f32, 560.0] {
+                let screen = Vec2Ppp {
+                    size: vec2(1300.0 / ppp, 850.0 / ppp),
+                    ppp,
+                };
+                let (ctx, i18n) = context(lang);
+                let theme = Theme::base();
+                let mut links = 0;
+                let shapes = render(&ctx, screen, |ui| {
+                    ui.allocate_ui(vec2(width, 600.0), |ui| {
+                        ui.set_max_width(width);
+                        let mut events = Vec::new();
+                        tp_app::settings::about_section(ui, &theme, &i18n, &mut events);
+                        links = ui.min_rect().width() as i32;
+                    });
+                });
+                let area = screen_rect(screen);
+                for p in check_shapes(&shapes, area) {
+                    failures.push(format!("{lang:?} {ppp} {width}: {p}"));
+                }
+                // Wszystko w kolumnie o zadanej szerokości.
+                if links as f32 > width + 1.0 {
+                    failures.push(format!("{lang:?} {ppp} {width}: szerokość {links}"));
+                }
+                let texts: String = {
+                    let mut t = Vec::new();
+                    let mut b = Vec::new();
+                    for s in &shapes {
+                        flatten(&s.shape, s.clip_rect, &mut t, &mut b);
+                    }
+                    t.into_iter().map(|t| t.text).collect()
+                };
+                for needed in [
+                    "Mariusz Kolasi",
+                    "GPL-3.0-or-later",
+                    env!("CARGO_PKG_VERSION"),
+                ] {
+                    if !texts.contains(needed) {
+                        failures.push(format!("{lang:?} {ppp} {width}: brak {needed:?}"));
+                    }
+                }
             }
         }
     }

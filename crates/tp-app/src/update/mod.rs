@@ -14,6 +14,7 @@
 //! powrocie launchera.
 
 pub mod banner;
+pub mod check;
 pub mod view;
 
 use std::collections::HashSet;
@@ -26,9 +27,10 @@ use tp_launcher::user_floor::UserFloorFile;
 use tp_launcher::AppVersion;
 use tp_store::snapshot::{snapshot_database, SnapshotReason};
 use tp_store::{AppOpenOptions, DataDir, RestoreReport, Store};
-use tp_update::{Activation, Phase, SharedPolicy, UpdateHandle, Updater};
+use tp_update::{Activation, Phase, SharedPolicy, UpdateError, UpdateHandle, Updater};
 
 pub use banner::{Banner, BannerId, InstallInfo};
+pub use check::CheckStatus;
 pub use view::BannerEvent;
 
 /// Ustawienie w bazie: wersja, dla której zamknięto baner „Zaktualizowano” (każdy
@@ -37,6 +39,10 @@ pub const SEEN_VERSION_KEY: &str = "update.seen_version";
 
 /// Wywołanie zwrotne odświeżające okno (z wątku aktualizacji).
 pub type Repaint = Arc<dyn Fn() + Send + Sync>;
+
+/// Tworzy aktualizator dla programu uruchomionego przez launcher (wołane w wątku tła).
+/// Produkcyjnie [`Updater::for_launch_context`]; testy podają serwer na 127.0.0.1.
+pub type UpdaterFactory = Arc<dyn Fn(&LaunchContext) -> Result<Updater, UpdateError> + Send + Sync>;
 
 /// Hook `before_activate`: kopia bazy do `snapshots\<stara wersja>\` przed przełączeniem
 /// `current.json`. Błąd zapisu = aktualizacja wstrzymana (`ErrorKind::Hook`). Brak
@@ -80,6 +86,8 @@ pub struct UpdateSettings {
     pub roll_back_to: Option<String>,
     /// Zainstalowano nową wersję – „Uruchom ponownie teraz”.
     pub restart_ready: bool,
+    /// Wynik albo postęp „Sprawdź aktualizacje teraz” (`None` – jeszcze nie sprawdzano).
+    pub check: Option<CheckStatus>,
 }
 
 /// Instalacja „dla wszystkich” (decyzja autora 10.12.2026): `pinned` z `current.json`
@@ -126,6 +134,9 @@ pub struct UpdateUi {
     handle: Option<UpdateHandle>,
     /// Bieżący wątek to „Zainstaluj” na prośbę użytkownika.
     manual: bool,
+    /// Wynik bieżącego wątku pokazać przy „Sprawdź aktualizacje teraz”.
+    on_demand: bool,
+    factory: UpdaterFactory,
     dismissed: HashSet<BannerId>,
     notice: Option<&'static str>,
     /// Czeka na potwierdzenie powrotu do tej wersji.
@@ -164,6 +175,8 @@ impl UpdateUi {
             repaint: None,
             handle: None,
             manual: false,
+            on_demand: false,
+            factory: Arc::new(Updater::for_launch_context),
             dismissed: HashSet::new(),
             notice: None,
             confirm: None,
@@ -171,6 +184,22 @@ impl UpdateUi {
         };
         ui.refresh_info();
         ui
+    }
+
+    /// Inne źródło aktualizatora (testy: serwer wydań na 127.0.0.1).
+    pub fn with_updater_factory(mut self, factory: UpdaterFactory) -> Self {
+        self.factory = factory;
+        self
+    }
+
+    /// Przygotowanie aktualizatora w wątku tła: źródło, kopia bazy, zasady instalacji.
+    fn prepare(
+        &self,
+        ctx: LaunchContext,
+    ) -> impl FnOnce() -> Result<Updater, UpdateError> + Send + 'static {
+        let factory = Arc::clone(&self.factory);
+        let configure = self.configure();
+        move || factory(&ctx).map(configure)
     }
 
     /// Stan z `current.json`; „dla wszystkich” `pinned` = zasada komputera albo świadomy
@@ -217,6 +246,11 @@ impl UpdateUi {
                 None => u,
             }
         }
+    }
+
+    /// Kontekst launchera (`None` – program bez launchera).
+    pub fn launch_context(&self) -> Option<&LaunchContext> {
+        self.ctx.as_ref()
     }
 
     pub fn info(&self) -> &InstallInfo {
@@ -275,9 +309,41 @@ impl UpdateUi {
         let Some(ctx) = self.ctx.clone() else {
             return;
         };
-        let configure = self.configure();
         self.manual = false;
-        self.handle = UpdateHandle::start_for_context_with(ctx, configure, self.notify()).ok();
+        self.on_demand = false;
+        self.handle = UpdateHandle::spawn_auto_with(self.prepare(ctx), self.notify()).ok();
+    }
+
+    /// „Sprawdź aktualizacje teraz”: natychmiastowe sprawdzenie (dalej jak automatyczne –
+    /// pobranie w tle i „Uruchom ponownie”; przy `pinned` tylko informacja). Gdy
+    /// sprawdzanie albo pobieranie już trwa (także automatyczne), nie startuje drugiego,
+    /// tylko pokazuje jego wynik. Po zainstalowaniu nowej wersji nie sprawdza ponownie
+    /// (wynik: „uruchom ponownie”). `true` – rozpoczęto nowe sprawdzenie.
+    pub fn check_now(&mut self) -> bool {
+        let Some(ctx) = self.ctx.clone() else {
+            return false;
+        };
+        self.on_demand = true;
+        if self.busy() || matches!(self.phase(), Some(Phase::Installed { .. })) {
+            return false;
+        }
+        self.manual = false;
+        for id in [BannerId::Available, BannerId::Error, BannerId::Installed] {
+            self.dismissed.remove(&id);
+        }
+        self.handle = UpdateHandle::spawn_auto_with(self.prepare(ctx), self.notify()).ok();
+        if self.handle.is_none() {
+            self.on_demand = false;
+        }
+        self.handle.is_some()
+    }
+
+    /// Stan „Sprawdź aktualizacje teraz” (po kliknięciu przycisku).
+    pub fn check_status(&self) -> Option<CheckStatus> {
+        if !self.on_demand {
+            return None;
+        }
+        CheckStatus::from_phase(&self.phase()?, &self.app_version())
     }
 
     /// Etap wątku aktualizacji.
@@ -342,12 +408,12 @@ impl UpdateUi {
         if self.busy() {
             return;
         }
-        let configure = self.configure();
         self.dismissed.remove(&BannerId::Error);
         self.dismissed.remove(&BannerId::Installed);
         self.manual = true;
+        self.on_demand = false;
         self.handle =
-            UpdateHandle::install_for_context_with(ctx, release, configure, self.notify()).ok();
+            UpdateHandle::spawn_install_with(self.prepare(ctx), release, self.notify()).ok();
     }
 
     /// „Wróć do poprzedniej wersji” – najpierw okno potwierdzenia. `false`, gdy powrót
@@ -469,6 +535,7 @@ impl UpdateUi {
             auto_locked: self.shared.is_some() && !self.admin,
             roll_back_to: self.roll_back_target().map(ToString::to_string),
             restart_ready: matches!(self.phase(), Some(Phase::Installed { .. })),
+            check: self.check_status(),
         }
     }
 }

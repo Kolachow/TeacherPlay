@@ -307,3 +307,21 @@ set-remote-conflict = Klawisz { $key } jest już przypisany do: { $action }. Prz
 set-remote-assign = Przypisz
 set-remote-cancel = Anuluj
 set-remote-reset = Przywróć domyślne
+
+## Sprawdzanie aktualizacji na żądanie (Ustawienia → Aktualizacje)
+upd-check-now = Sprawdź aktualizacje teraz
+upd-check-checking = Sprawdzanie aktualizacji…
+upd-check-up-to-date = Masz najnowszą wersję { $version }.
+upd-check-ready = Dostępna jest wersja { $version }. Została pobrana i zacznie działać po ponownym uruchomieniu programu.
+upd-check-paused = Dostępna jest wersja { $version }. Aktualizacje automatyczne są wyłączone, więc nie zostanie zainstalowana.
+upd-check-offline = Brak połączenia z GitHub. Sprawdź połączenie z internetem i spróbuj ponownie.
+upd-check-error = Nie udało się sprawdzić aktualizacji.
+
+## O programie
+about-title = O programie
+about-name-version = { $name } { $version }
+about-author = Autor: { $author }
+about-license = Licencja: { $license }
+about-license-text = Pełny tekst licencji
+about-notices = Licencje użytych bibliotek
+about-repository = Kod źródłowy w serwisie GitHub

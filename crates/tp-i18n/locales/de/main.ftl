@@ -294,3 +294,21 @@ set-remote-conflict = Die Taste { $key } ist bereits zugewiesen: { $action }. Hi
 set-remote-assign = Zuweisen
 set-remote-cancel = Abbrechen
 set-remote-reset = Zurücksetzen
+
+## On-demand update check (Settings → Updates)
+upd-check-now = Check for updates now
+upd-check-checking = Checking for updates…
+upd-check-up-to-date = You have the latest version { $version }.
+upd-check-ready = Version { $version } is available. It has been downloaded and will start working after the program restarts.
+upd-check-paused = Version { $version } is available. Automatic updates are turned off, so it will not be installed.
+upd-check-offline = No connection to GitHub. Check your internet connection and try again.
+upd-check-error = Could not check for updates.
+
+## About
+about-title = About
+about-name-version = { $name } { $version }
+about-author = Author: { $author }
+about-license = License: { $license }
+about-license-text = Full license text
+about-notices = Third-party library licenses
+about-repository = Source code on GitHub

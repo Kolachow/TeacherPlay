@@ -13,10 +13,12 @@
 //! - [`layouts`]: trzy układy okna (Klasyczny, Studio, Lekcja) – plan rozmieszczenia,
 //! - [`layout_view`]: rysowanie układów odporne na skalowanie i długie teksty,
 //! - [`initial_language`]: język przy pierwszym uruchomieniu (z instalatora albo systemu),
-//! - [`settings`]: okno „Ustawienia” (Wygląd, język, Aktualizacje),
+//! - [`settings`]: okno „Ustawienia” (Wygląd, język, Aktualizacje, O programie),
+//! - [`about`]: „O programie” – wersja, autor, licencja, odnośniki do plików licencji,
 //! - [`update`]: baner aktualizacji, powrót do poprzedniej wersji, tryb „pinned”,
 //! - [`app`]: główne okno.
 
+pub mod about;
 pub mod app;
 pub mod autosplit;
 pub mod controls;

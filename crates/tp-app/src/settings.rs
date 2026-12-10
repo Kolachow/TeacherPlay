@@ -1,7 +1,8 @@
 //! Okno „Ustawienia” (PLAN.md §6–7, §4.2–4.3): sekcja „Wygląd” (układ, tryb, motyw),
 //! język, „Sterowanie” (czas przewijania ±N s, klawisze pilota – PLAN.md §2, §3.3)
-//! i „Aktualizacje” (wersja, aktualizacje automatyczne = tryb „pinned”, powrót do
-//! poprzedniej wersji, ponowne uruchomienie).
+//! „Aktualizacje” (wersja, „Sprawdź aktualizacje teraz”, aktualizacje automatyczne = tryb
+//! „pinned”, powrót do poprzedniej wersji, ponowne uruchomienie) i „O programie” (logo,
+//! wersja, autor, licencja, odnośniki – [`crate::about`]).
 //! Widget niczego nie zapisuje –
 //! zwraca [`SettingsEvent`], a okno główne stosuje je w locie.
 
@@ -9,6 +10,7 @@ use eframe::egui::{self, Key, RichText};
 use tp_core::TimeBase;
 use tp_i18n::{I18n, Language};
 
+use crate::about::{self, AboutLink};
 use crate::controls::actions::{binding_label, Binding, Mods, Source};
 use crate::controls::{Action, Keymap, ACTIONS};
 use crate::layouts::LayoutKind;
@@ -28,6 +30,10 @@ pub enum SettingsEvent {
     RollBack,
     /// „Uruchom ponownie teraz” po zainstalowaniu nowej wersji.
     RestartNow,
+    /// „Sprawdź aktualizacje teraz”.
+    CheckUpdates,
+    /// Odnośnik w „O programie” (otwierany w domyślnym programie).
+    OpenLink(AboutLink),
     /// Czas przewijania ±N s.
     SetJumpBase(JumpBase),
     /// Dodanie klawisza pilota do akcji (konflikt już potwierdzony – klawisz zostanie
@@ -260,6 +266,8 @@ impl SettingsWindow {
                 controls_section(ui, controls, i18n, &mut state, expand, &mut events);
                 ui.add_space(8.0);
                 updates_section(ui, updates, i18n, &mut events);
+                ui.add_space(8.0);
+                about_section(ui, theme, i18n, &mut events);
             });
         (self.capturing, self.conflict) = state;
         if !self.open {
@@ -433,6 +441,7 @@ fn updates_section(
         ui.weak(i18n.tr("set-updates-unmanaged"));
         return;
     }
+    check_row(ui, updates, i18n, events);
     let mut auto = updates.auto;
     // „Dla wszystkich” bez uprawnień administratora: przełącznik nieaktywny.
     let response = ui
@@ -458,6 +467,76 @@ fn updates_section(
     }
     if updates.restart_ready && ui.button(i18n.tr("upd-restart")).clicked() {
         events.push(SettingsEvent::RestartNow);
+    }
+}
+
+/// „Sprawdź aktualizacje teraz” i wynik pod przyciskiem. W trakcie przycisk jest
+/// nieaktywny, a postęp to tekst (i pasek przy pobieraniu) – okno odświeża się tylko po
+/// zmianie etapu (wywołanie zwrotne wątku aktualizacji), bez animacji.
+fn check_row(
+    ui: &mut egui::Ui,
+    updates: &UpdateSettings,
+    i18n: &I18n,
+    events: &mut Vec<SettingsEvent>,
+) {
+    let busy = updates.check.as_ref().is_some_and(|c| c.busy());
+    if ui
+        .add_enabled(!busy, egui::Button::new(i18n.tr("upd-check-now")))
+        .clicked()
+    {
+        events.push(SettingsEvent::CheckUpdates);
+    }
+    let Some(status) = &updates.check else {
+        return;
+    };
+    let text = match status.version() {
+        Some(v) => i18n.tr_args(status.key(), &[("version", v.to_owned().into())]),
+        None => i18n.tr(status.key()),
+    };
+    if status.is_problem() {
+        ui.colored_label(ui.visuals().warn_fg_color, text);
+    } else {
+        ui.label(text);
+    }
+    if let crate::update::CheckStatus::Downloading {
+        percent: Some(p), ..
+    } = status
+    {
+        ui.add(egui::ProgressBar::new(f32::from(*p) / 100.0).desired_height(6.0));
+    }
+}
+
+/// Sekcja „O programie” (część okna ustawień; publiczna dla testu układu).
+pub fn about_section(
+    ui: &mut egui::Ui,
+    theme: &Theme,
+    i18n: &I18n,
+    events: &mut Vec<SettingsEvent>,
+) {
+    ui.heading(i18n.tr("about-title"));
+    ui.add_space(4.0);
+    let height = 40.0;
+    ui.add(
+        egui::Image::new(about::logo(theme.dark))
+            .fit_to_exact_size(egui::vec2(height * about::LOGO_ASPECT, height)),
+    );
+    ui.add_space(4.0);
+    ui.label(
+        RichText::new(i18n.tr_args(
+            "about-name-version",
+            &[
+                ("name", about::APP_NAME.into()),
+                ("version", about::version().into()),
+            ],
+        ))
+        .strong(),
+    );
+    ui.label(i18n.tr_args("about-author", &[("author", about::AUTHOR.into())]));
+    ui.label(i18n.tr_args("about-license", &[("license", about::LICENSE_ID.into())]));
+    for link in AboutLink::ALL {
+        if ui.link(i18n.tr(link.name_key())).clicked() {
+            events.push(SettingsEvent::OpenLink(link));
+        }
     }
 }
 

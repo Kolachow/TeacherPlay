@@ -187,6 +187,38 @@ impl UpdateHandle {
         })
     }
 
+    /// Automatyczna aktualizacja z aktualizatorem przygotowanym w wątku tła (`prepare`,
+    /// np. [`Updater::for_launch_context`] – odczyt podpisu i WinHTTP nie opóźniają klatki).
+    /// Tak samo działa „Sprawdź aktualizacje teraz” w Ustawieniach.
+    pub fn spawn_auto_with(
+        prepare: impl FnOnce() -> Result<Updater, UpdateError> + Send + 'static,
+        notify: Option<Notify>,
+    ) -> io::Result<Self> {
+        Self::spawn(notify, move |obs| match prepare() {
+            Ok(u) => auto_phase(u.run_auto(obs)),
+            Err(e) => Phase::Failed(Failure::from(&e)),
+        })
+    }
+
+    /// „Zainstaluj” z aktualizatorem przygotowanym w wątku tła (jak
+    /// [`UpdateHandle::spawn_install`]).
+    pub fn spawn_install_with(
+        prepare: impl FnOnce() -> Result<Updater, UpdateError> + Send + 'static,
+        release: ReleaseInfo,
+        notify: Option<Notify>,
+    ) -> io::Result<Self> {
+        Self::spawn(notify, move |obs| match prepare() {
+            Ok(u) => match u.install(&release, InstallMode::Manual, obs) {
+                Ok(i) => Phase::Installed {
+                    version: i.version,
+                    previous: i.previous,
+                },
+                Err(e) => error_phase(&e),
+            },
+            Err(e) => Phase::Failed(Failure::from(&e)),
+        })
+    }
+
     /// Automatyczna aktualizacja: sprawdzenie i – gdy wolno – instalacja.
     pub fn spawn_auto(updater: Updater, notify: Option<Notify>) -> io::Result<Self> {
         Self::spawn(notify, move |obs| auto_phase(updater.run_auto(obs)))

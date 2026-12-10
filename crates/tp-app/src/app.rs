@@ -1956,6 +1956,12 @@ impl eframe::App for TeacherPlayApp {
                     self.update.request_roll_back();
                 }
                 SettingsEvent::RestartNow => self.restart(&ctx),
+                SettingsEvent::CheckUpdates => {
+                    self.update.check_now();
+                }
+                SettingsEvent::OpenLink(link) => {
+                    crate::about::open(link, self.update.launch_context());
+                }
                 SettingsEvent::SetJumpBase(base) => {
                     self.jump_base = base;
                     self.session.ui.jump_base = Some(base.id().to_owned());
