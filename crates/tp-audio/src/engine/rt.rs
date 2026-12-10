@@ -12,7 +12,7 @@
 //! generacji. Gdy w kolejce pojawi się blok nowszej generacji, callback wycisza bieżący
 //! dźwięk (ok. 3 ms), odrzuca starsze bloki i zaczyna nową generację z narastaniem.
 
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, Ordering};
+use std::sync::atomic::{fence, AtomicBool, AtomicU32, AtomicU64, AtomicU8, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -80,10 +80,14 @@ pub(crate) struct Shared {
     /// Chwila (ns od `t0`) pierwszej próbki generacji `cur_gen` w buforze urządzenia.
     pub gen_started_ns: AtomicU64,
     /// Pozycja odtwarzania: `epoch` (16 b) | czas harmonogramu w ramkach (48 b).
-    pub pos: AtomicU64,
+    /// Zapis i odczyt tylko parą z `pos_ns` przez seqlock `pos_seq`
+    /// ([`Shared::publish_position`], [`Shared::position_stamped`]).
+    pos: AtomicU64,
     /// Chwila (ns od `t0`) callbacku, który zapisał `pos` (0 = jeszcze żaden). UI
     /// interpoluje kursor między odczytami: `pos` + upływ czasu × tempo.
-    pub pos_ns: AtomicU64,
+    pos_ns: AtomicU64,
+    /// Licznik wersji pary (`pos`, `pos_ns`): nieparzysty = zapis w toku.
+    pos_seq: AtomicU64,
     /// Generacja, której ostatni blok (koniec harmonogramu) już zagrał.
     pub ended_gen: AtomicU32,
     pub underruns: AtomicU32,
@@ -111,6 +115,7 @@ impl Shared {
             gen_started_ns: AtomicU64::new(0),
             pos: AtomicU64::new(0),
             pos_ns: AtomicU64::new(0),
+            pos_seq: AtomicU64::new(0),
             ended_gen: AtomicU32::new(NO_GEN),
             underruns: AtomicU32::new(0),
             device_latency_ns: AtomicU64::new(0),
@@ -137,19 +142,43 @@ impl Shared {
 
     /// (epoch & 0xFFFF, pozycja w ramkach).
     pub(crate) fn position(&self) -> (u16, u64) {
-        unpack_pos(self.pos.load(Ordering::Acquire))
+        unpack_pos(self.position_stamped().0)
     }
 
-    /// Znacznik czasu (ns od `t0`) callbacku, który zapisał pozycję `pos` (spójny z nią:
-    /// gdy pozycja zmieniła się w trakcie odczytu, odczyt jest powtarzany). 0 = brak.
-    pub(crate) fn position_ns(&self, pos: u64) -> u64 {
-        for _ in 0..4 {
-            let ns = self.pos_ns.load(Ordering::Acquire);
-            if self.pos.load(Ordering::Acquire) == pos {
-                return ns;
+    /// Spójna para: spakowana pozycja i znacznik czasu (ns od `t0`, 0 = brak) callbacku,
+    /// który ją zapisał. Obie wartości zawsze z tego samego zapisu (seqlock: przy zapisie
+    /// w toku albo zmianie licznika w trakcie odczytu odczyt jest powtarzany).
+    pub(crate) fn position_stamped(&self) -> (u64, u64) {
+        let mut spins = 0u32;
+        loop {
+            let s1 = self.pos_seq.load(Ordering::Acquire);
+            if s1 & 1 == 0 {
+                let pos = self.pos.load(Ordering::Relaxed);
+                let ns = self.pos_ns.load(Ordering::Relaxed);
+                fence(Ordering::Acquire);
+                if self.pos_seq.load(Ordering::Relaxed) == s1 {
+                    return (pos, ns);
+                }
+            }
+            // Pisarz (callback) przerwany w środku zapisu: czekaj tylko po stronie czytelnika.
+            spins += 1;
+            if spins < 64 {
+                std::hint::spin_loop();
+            } else {
+                std::thread::yield_now();
             }
         }
-        0
+    }
+
+    /// Zapis pary pozycja + znacznik (jeden pisarz: callback urządzenia). Bez alokacji,
+    /// blokad i czekania – same zapisy atomowe.
+    pub(crate) fn publish_position(&self, packed: u64, ns: u64) {
+        let s = self.pos_seq.load(Ordering::Relaxed);
+        self.pos_seq.store(s.wrapping_add(1), Ordering::Relaxed);
+        fence(Ordering::Release);
+        self.pos.store(packed, Ordering::Relaxed);
+        self.pos_ns.store(ns, Ordering::Relaxed);
+        self.pos_seq.store(s.wrapping_add(2), Ordering::Release);
     }
 
     pub(crate) fn nanos_since_start(&self, at: Instant) -> u64 {
@@ -357,13 +386,10 @@ impl RtOutput {
         out[i * ch..].fill(0.0);
         self.shared.silent.store(!wrote_audio, Ordering::Relaxed);
         if let Some(pos) = self.last_pos {
-            // Znacznik czasu przed pozycją: kto przeczyta nową pozycję (Acquire), widzi co
-            // najmniej jej znacznik (zegar monotoniczny, bez alokacji i blokad).
+            // Pozycja i znacznik czasu jako spójna para (seqlock; zegar monotoniczny, bez
+            // alokacji i blokad).
             let now = self.shared.nanos_since_start(Instant::now()).max(1);
-            self.shared.pos_ns.store(now, Ordering::Release);
-            self.shared
-                .pos
-                .store(pack_pos(self.epoch, pos), Ordering::Release);
+            self.shared.publish_position(pack_pos(self.epoch, pos), now);
         }
     }
 
@@ -525,7 +551,7 @@ mod tests {
     #[test]
     fn pozycja_ze_znacznikiem_czasu_callbacku() {
         let (shared, mut w, mut rt) = setup();
-        assert_eq!(shared.position_ns(shared.pos.load(Ordering::Acquire)), 0);
+        assert_eq!(shared.position_stamped(), (0, 0));
         shared.playing.store(true, Ordering::Relaxed);
         for k in 0..4 {
             w.push(block(1, k as f64 * 512.0, 0.5, false));
@@ -533,17 +559,71 @@ mod tests {
         let mut out = vec![0.0f32; 256 * CH];
         let before = shared.nanos_since_start(Instant::now());
         rt.process(&mut out, None);
-        let pos = shared.pos.load(Ordering::Acquire);
-        let ns1 = shared.position_ns(pos);
+        let (pos, ns1) = shared.position_stamped();
         assert!(ns1 >= before.max(1), "{ns1} < {before}");
         assert_eq!(unpack_pos(pos).1, 256);
         std::thread::sleep(Duration::from_millis(2));
         rt.process(&mut out, None);
-        let pos2 = shared.pos.load(Ordering::Acquire);
+        let (pos2, ns2) = shared.position_stamped();
         assert_eq!(unpack_pos(pos2).1, 512);
-        assert!(shared.position_ns(pos2) > ns1);
-        // Odczyt dla innej (starej) pozycji niż bieżąca – brak spójnego znacznika.
-        assert_eq!(shared.position_ns(pos), 0);
+        assert!(ns2 > ns1);
+    }
+
+    /// D3: pisarz symuluje callbacki (para pozycja/znacznik wyliczona z jednego licznika),
+    /// czytelnik w drugim wątku sprawdza, że każda odczytana para pochodzi z jednego zapisu.
+    #[test]
+    fn pozycja_i_znacznik_zawsze_z_jednego_zapisu() {
+        use std::sync::atomic::AtomicBool;
+        // Pisarz pracuje przez stały czas (a nie stałą liczbę zapisów), żeby czytelnik
+        // trafiał w okno między zapisem pozycji a znacznika także w kompilacji release.
+        const RUN: Duration = Duration::from_millis(300);
+        let shared = Arc::new(Shared::new());
+        let done = Arc::new(AtomicBool::new(false));
+        let start = Arc::new(std::sync::Barrier::new(2));
+        let reader = {
+            let (shared, done, start) = (shared.clone(), done.clone(), start.clone());
+            std::thread::spawn(move || {
+                let (mut reads, mut last) = (0u64, 0u64);
+                start.wait();
+                while !done.load(Ordering::Acquire) {
+                    let (packed, ns) = shared.position_stamped();
+                    let (ep, pos) = unpack_pos(packed);
+                    if ns == 0 {
+                        assert_eq!(packed, 0, "pozycja bez znacznika");
+                        continue;
+                    }
+                    // Zapis k: pozycja 512·k, epoka k mod 2^16, znacznik 7·k + 3.
+                    let k = (ns - 3) / 7;
+                    assert_eq!((ns - 3) % 7, 0, "znacznik spoza zapisu: {ns}");
+                    assert_eq!(
+                        pos,
+                        k * 512,
+                        "pozycja {pos} z innego zapisu niż znacznik {ns}"
+                    );
+                    assert_eq!(ep, (k & 0xFFFF) as u16, "epoka z innego zapisu");
+                    assert!(k >= last, "odczyt cofnął się w czasie");
+                    last = k;
+                    reads += 1;
+                }
+                reads
+            })
+        };
+        start.wait();
+        let t = Instant::now();
+        let mut k = 0u64;
+        while t.elapsed() < RUN {
+            for _ in 0..1000 {
+                k += 1;
+                shared.publish_position(pack_pos(k as u32, (k * 512) as f64), 7 * k + 3);
+            }
+        }
+        done.store(true, Ordering::Release);
+        let reads = reader.join().expect("czytelnik");
+        assert!(reads > 1000, "czytelnik odczytał tylko {reads} razy");
+        assert_eq!(
+            shared.position_stamped(),
+            (pack_pos(k as u32, (k * 512) as f64), 7 * k + 3)
+        );
     }
 
     #[test]

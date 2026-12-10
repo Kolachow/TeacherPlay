@@ -27,7 +27,7 @@ use super::output::{self, OpenError, OutputHandle, OutputKind};
 use super::ranges::RangePlan;
 use super::reader::MAX_CHANNELS;
 use super::resample::Resampler;
-use super::rt::{out_state, Block, BlockWriter, Shared, NO_GEN};
+use super::rt::{out_state, unpack_pos, Block, BlockWriter, Shared, NO_GEN};
 use super::sequence::{SeqPos, SeqSegment, SequenceError, SequenceLayout};
 use super::stretch::{clamp_tempo, Renderer, ScheduleSwap};
 use crate::decode::{AudioStream, Backend, DecodeError, StreamInfo};
@@ -813,31 +813,31 @@ impl Player {
     /// Pozycja w czasie harmonogramu, w sekwencji – osi sekwencji (to, co słychać; po
     /// przeskoku – jego cel). Także w trybie zakresów to czas harmonogramu (kursor na widmie).
     pub fn position(&self) -> u64 {
-        let Some(media) = &self.media else {
-            return 0;
-        };
-        let len = media.schedule().len();
-        if let Some(p) = &self.pending {
-            if self.shared.cur_gen.load(Ordering::Acquire) < p.gen {
-                return p.target.min(len);
-            }
-        }
-        let (ep, pos) = self.shared.position();
-        media.map_position(ep, pos).min(len)
+        self.position_pair().0
     }
 
     /// Chwila, w której callback urządzenia zapisał bieżącą [`Player::position`]; `None`, gdy
     /// pozycja nie pochodzi z urządzenia (przeskok w toku, nic nie wczytane, brak callbacku).
     pub fn position_at(&self) -> Option<Instant> {
-        self.media.as_ref()?;
+        self.position_pair().1
+    }
+
+    /// [`Player::position`] i [`Player::position_at`] z jednego spójnego odczytu (ten sam
+    /// zapis callbacku – bez skoku kursora, gdy callback trafi między dwa odczyty).
+    fn position_pair(&self) -> (u64, Option<Instant>) {
+        let Some(media) = &self.media else {
+            return (0, None);
+        };
+        let len = media.schedule().len();
         if let Some(p) = &self.pending {
             if self.shared.cur_gen.load(Ordering::Acquire) < p.gen {
-                return None;
+                return (p.target.min(len), None);
             }
         }
-        let pos = self.shared.pos.load(Ordering::Acquire);
-        let ns = self.shared.position_ns(pos);
-        (ns > 0).then(|| self.shared.t0 + Duration::from_nanos(ns))
+        let (packed, ns) = self.shared.position_stamped();
+        let (ep, pos) = unpack_pos(packed);
+        let at = (ns > 0).then(|| self.shared.t0 + Duration::from_nanos(ns));
+        (media.map_position(ep, pos).min(len), at)
     }
 
     /// Pozycja w oryginalnym nagraniu (w sekwencji – w źródle bieżącego segmentu).
@@ -882,8 +882,7 @@ impl Player {
             .schedule()
             .map_or((0, 0), |s| (s.len(), s.sample_rate()));
         let dev_ns = self.shared.device_latency_ns.load(Ordering::Relaxed);
-        let position = self.position();
-        let position_at = self.position_at();
+        let (position, position_at) = self.position_pair();
         let loc = self.sequence().and_then(|l| l.locate(position));
         let source_position = match (loc, self.sequence()) {
             (Some(l), _) => l.source_frame,
