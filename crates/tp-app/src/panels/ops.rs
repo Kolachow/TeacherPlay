@@ -1,0 +1,142 @@
+//! Operacje paneli na bazie (bez okna, testowane na bazie w katalogu tymczasowym).
+//! Każda zmiana zawartości playlisty idzie przez `store.execute` (albo przez metody
+//! `Store`, które z niego korzystają); tworzenie i usuwanie playlist oraz jej kolejność
+//! nie są krokami cofania (patrz PROGRESS.md, Faza 2).
+
+use tp_store::{
+    Command, CommandKind, Edit, Error, FileRef, ItemId, MediaHistory, MediaId, Outcome, PlaylistId,
+    Result, Store,
+};
+
+use super::files::{playlists_using_media, removal_check, RemovalCheck};
+
+/// Klucz Fluent komunikatu „historia odwołuje się do nagrania”; niesiony w
+/// `Error::HistoryMismatch`, okno tłumaczy go przy wyświetlaniu.
+pub const HISTORY_REFERENCES_MEDIA_KEY: &str = "pnl-err-history-refs";
+
+fn not_found(what: &'static str, id: i64) -> Error {
+    Error::NotFound { what, id }
+}
+
+/// Pozycje otwartej playlisty jako wpisy panelu (w kolejności playlisty).
+pub fn panel_of(store: &Store, playlist: PlaylistId) -> Result<Vec<FileRef>> {
+    Ok(super::files::refs_from_items(&store.items(playlist)?))
+}
+
+/// „Wyślij do playlisty”: pozycja → kopia z modyfikacjami, samo nagranie → nowa pozycja.
+pub fn send_file(store: &mut Store, file: FileRef, target: PlaylistId) -> Result<Outcome> {
+    match file.item {
+        Some(item) => store.send_to_playlist(item, target),
+        None => store.add_media_to_playlist(target, file.media),
+    }
+}
+
+/// Nowa playlista z kopią całej listy plików (modyfikacje pozycji zostają skopiowane).
+/// Historia nowej playlisty jest pusta – samo utworzenie nie jest krokiem cofania.
+/// Przy błędzie nowa playlista jest usuwana.
+pub fn save_as(store: &mut Store, panel: &[FileRef], name: &str) -> Result<PlaylistId> {
+    let id = store.create_playlist(name)?;
+    let filled = panel
+        .iter()
+        .try_for_each(|f| send_file(store, *f, id).map(|_| ()))
+        .and_then(|()| store.clear_history(id));
+    match filled {
+        Ok(()) => Ok(id),
+        Err(e) => {
+            let _ = store.delete_playlist(id);
+            Err(e)
+        }
+    }
+}
+
+/// Zapewnia pozycję dla nagrania: otwarta playlista albo – gdy jej nie ma – nowa
+/// (`default_name`) z całą listą plików. Zwraca `(playlista, pozycja, czy utworzono playlistę)`.
+pub fn ensure_item(
+    store: &mut Store,
+    open: Option<PlaylistId>,
+    default_name: &str,
+    panel: &[FileRef],
+    media: MediaId,
+    current: Option<ItemId>,
+) -> Result<(PlaylistId, ItemId, bool)> {
+    let (pl, created) = match open {
+        Some(p) => (p, false),
+        None => (save_as(store, panel, default_name)?, true),
+    };
+    if let Some(item) = current {
+        if store.item(item)?.is_some_and(|r| r.playlist == pl) {
+            return Ok((pl, item, created));
+        }
+    }
+    if let Some(rec) = store.items(pl)?.into_iter().find(|i| i.media == media) {
+        return Ok((pl, rec.id, created));
+    }
+    let outcome = store.add_media_to_playlist(pl, media)?;
+    let item = outcome
+        .created_items
+        .first()
+        .copied()
+        .ok_or_else(|| not_found("pozycja", 0))?;
+    Ok((pl, item, created))
+}
+
+fn playlist_of(store: &Store, item: ItemId) -> Result<PlaylistId> {
+    Ok(store
+        .item(item)?
+        .ok_or_else(|| not_found("pozycja", item.0))?
+        .playlist)
+}
+
+/// Własna nazwa pozycji (`None` = nazwa pliku).
+pub fn rename_item(store: &mut Store, item: ItemId, title: Option<String>) -> Result<Outcome> {
+    let pl = playlist_of(store, item)?;
+    store.execute(
+        pl,
+        Command::new(CommandKind::ItemRename, Edit::RenameItem { item, title }),
+    )
+}
+
+/// Usunięcie pozycji z playlisty (cofane).
+pub fn remove_item(store: &mut Store, item: ItemId) -> Result<Outcome> {
+    let pl = playlist_of(store, item)?;
+    store.execute(
+        pl,
+        Command::new(CommandKind::ItemRemove, Edit::RemoveItem { item }),
+    )
+}
+
+/// Przeniesienie pozycji na miejsce `index` (liczone po wyjęciu pozycji; cofane).
+pub fn move_item(store: &mut Store, item: ItemId, index: usize) -> Result<Outcome> {
+    let pl = playlist_of(store, item)?;
+    store.execute(
+        pl,
+        Command::new(CommandKind::ItemMove, Edit::MoveItem { item, index }),
+    )
+}
+
+/// Sprawdza, czy nagranie można usunąć z biblioteki (patrz [`RemovalCheck`]).
+pub fn check_removal(store: &Store, media: MediaId) -> Result<RemovalCheck> {
+    Ok(removal_check(
+        playlists_using_media(store, media),
+        store.history_references_media(media)?,
+    ))
+}
+
+/// Usuwa nagranie z biblioteki. `clear_history` – czyści też historię cofania wszystkich
+/// playlist (potrzebne, gdy `history_references_media`), w tej samej transakcji co wpis
+/// nagrania: błąd (np. plik zablokowany) nie zmienia ani historii, ani biblioteki.
+/// Nagranie użyte w playliście kończy się `Error::MediaInUse` i nic się nie zmienia.
+pub fn delete_media(store: &mut Store, media: MediaId, clear_history: bool) -> Result<()> {
+    if !playlists_using_media(store, media).is_empty() {
+        return Err(Error::MediaInUse);
+    }
+    let history = if clear_history {
+        MediaHistory::ClearAll
+    } else if store.history_references_media(media)? {
+        // Bez zgody na czyszczenie nie psujemy cofania.
+        return Err(Error::HistoryMismatch(HISTORY_REFERENCES_MEDIA_KEY.into()));
+    } else {
+        MediaHistory::Keep
+    };
+    store.remove_media_with(media, history)
+}

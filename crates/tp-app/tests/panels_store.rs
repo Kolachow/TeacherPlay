@@ -1,0 +1,283 @@
+//! Operacje paneli plików i playlist na prawdziwej bazie w katalogu tymczasowym
+//! (bez `%APPDATA%`): pozycje, kolejność, nazwy, „Zapisz jako…”, usuwanie z biblioteki,
+//! stan sesji (panel, zaznaczenie, widok widma).
+
+use std::path::PathBuf;
+
+use tp_app::panels::files::{self, RemovalCheck};
+use tp_app::panels::ops;
+use tp_app::waveform::view::TimeView;
+use tp_core::PauseAction;
+use tp_store::{Command, DataDir, Error, FileRef, MediaId, SessionState, Store, WaveformView};
+
+fn tone() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../tp-audio/tests/fixtures/tone.wav")
+}
+
+/// Kopia nagrania testowego z inną treścią (inny hash) – drugie nagranie w bibliotece.
+fn second_recording(dir: &std::path::Path) -> PathBuf {
+    let mut bytes = std::fs::read(tone()).unwrap();
+    let last = bytes.len() - 1;
+    bytes[last] ^= 0x01;
+    let path = dir.join("drugie.wav");
+    std::fs::write(&path, bytes).unwrap();
+    path
+}
+
+struct Env {
+    _tmp: tempfile::TempDir,
+    store: Store,
+    a: MediaId,
+    b: MediaId,
+}
+
+fn env() -> Env {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = Store::open(DataDir::new(tmp.path().join("data"))).unwrap();
+    let a = store.import_file(&tone()).unwrap().media.id;
+    let b = store
+        .import_file(&second_recording(tmp.path()))
+        .unwrap()
+        .media
+        .id;
+    Env {
+        _tmp: tmp,
+        store,
+        a,
+        b,
+    }
+}
+
+fn pause_skip(item: tp_store::ItemId) -> Command {
+    Command::set_pause(item, 100, Some(PauseAction::Skip))
+}
+
+#[test]
+fn pierwsza_zmiana_bez_playlisty_tworzy_ja_z_cala_lista() {
+    let mut e = env();
+    let panel = vec![FileRef::media(e.a), FileRef::media(e.b)];
+    let (pl, item, created) =
+        ops::ensure_item(&mut e.store, None, "Moja playlista", &panel, e.b, None).unwrap();
+    assert!(created);
+    // Wszystkie pliki z listy trafiły do playlisty, w kolejności listy; historia czysta.
+    let items = e.store.items(pl).unwrap();
+    assert_eq!(items.len(), 2);
+    assert_eq!(items[0].media, e.a);
+    assert_eq!(items[1].id, item);
+    assert_eq!(e.store.history_status(pl).unwrap().undo_steps, 0);
+    // Drugi raz ta sama pozycja, bez tworzenia czegokolwiek.
+    let (pl2, item2, created2) =
+        ops::ensure_item(&mut e.store, Some(pl), "x", &panel, e.b, Some(item)).unwrap();
+    assert_eq!((pl2, item2, created2), (pl, item, false));
+    assert_eq!(e.store.items(pl).unwrap().len(), 2);
+    // Panel odbija playlistę.
+    let refs = ops::panel_of(&e.store, pl).unwrap();
+    assert_eq!(refs.len(), 2);
+    assert_eq!(refs[1], FileRef::item(e.b, item));
+}
+
+#[test]
+fn zapisz_jako_kopiuje_zmiany_i_nie_zostawia_historii() {
+    let mut e = env();
+    let src = e.store.create_playlist("źródło").unwrap();
+    let item = e
+        .store
+        .add_media_to_playlist(src, e.a)
+        .unwrap()
+        .created_items[0];
+    e.store.execute(src, pause_skip(item)).unwrap();
+    let panel = ops::panel_of(&e.store, src).unwrap();
+
+    let copy = ops::save_as(&mut e.store, &panel, "  kopia  ").unwrap();
+    let items = e.store.items(copy).unwrap();
+    assert_eq!(items.len(), 1);
+    assert_ne!(items[0].id, item);
+    assert_eq!(e.store.pause_overrides(items[0].id).unwrap().len(), 1);
+    assert_eq!(e.store.history_status(copy).unwrap().undo_steps, 0);
+    assert_eq!(e.store.playlist(copy).unwrap().unwrap().name, "kopia");
+    // Źródło bez zmian.
+    assert_eq!(e.store.items(src).unwrap().len(), 1);
+
+    // Zła nazwa – nic nie zostaje.
+    let before = e.store.playlists().unwrap().len();
+    assert!(matches!(
+        ops::save_as(&mut e.store, &panel, "   "),
+        Err(Error::InvalidName)
+    ));
+    assert_eq!(e.store.playlists().unwrap().len(), before);
+}
+
+#[test]
+fn wyslij_do_playlisty_pozycje_i_samo_nagranie() {
+    let mut e = env();
+    let src = e.store.create_playlist("A").unwrap();
+    let dst = e.store.create_playlist("B").unwrap();
+    let item = e
+        .store
+        .add_media_to_playlist(src, e.a)
+        .unwrap()
+        .created_items[0];
+    e.store.execute(src, pause_skip(item)).unwrap();
+
+    ops::send_file(&mut e.store, FileRef::item(e.a, item), dst).unwrap();
+    ops::send_file(&mut e.store, FileRef::media(e.b), dst).unwrap();
+    let items = e.store.items(dst).unwrap();
+    assert_eq!(items.len(), 2);
+    // Kopia ma własne modyfikacje; oryginał zostaje.
+    assert_eq!(e.store.pause_overrides(items[0].id).unwrap().len(), 1);
+    assert_eq!(e.store.pause_overrides(item).unwrap().len(), 1);
+    // Cofnięcie w playliście docelowej usuwa ostatnio wysłane.
+    e.store.undo(dst).unwrap().unwrap();
+    assert_eq!(e.store.items(dst).unwrap().len(), 1);
+}
+
+#[test]
+fn nazwa_kolejnosc_i_usuniecie_pozycji_z_cofaniem() {
+    let mut e = env();
+    let pl = e.store.create_playlist("P").unwrap();
+    let i1 = e
+        .store
+        .add_media_to_playlist(pl, e.a)
+        .unwrap()
+        .created_items[0];
+    let i2 = e
+        .store
+        .add_media_to_playlist(pl, e.b)
+        .unwrap()
+        .created_items[0];
+
+    ops::rename_item(&mut e.store, i2, files::clean_title("  Dialog 2 ")).unwrap();
+    let rows = files::build_rows(&e.store, &ops::panel_of(&e.store, pl).unwrap());
+    assert_eq!(rows[1].name, "Dialog 2");
+    assert_eq!(rows[0].name, "tone.wav");
+    // Pusta nazwa wraca do nazwy pliku.
+    ops::rename_item(&mut e.store, i2, files::clean_title("")).unwrap();
+    let rows = files::build_rows(&e.store, &ops::panel_of(&e.store, pl).unwrap());
+    assert_eq!(rows[1].name, "drugie.wav");
+
+    // Przesunięcie w górę wg planu z panelu.
+    let panel = ops::panel_of(&e.store, pl).unwrap();
+    let items = e.store.items(pl).unwrap();
+    let plan = files::plan_move(&panel, 1, -1, &items).unwrap();
+    let (item, to) = plan.playlist_move.unwrap();
+    ops::move_item(&mut e.store, item, to).unwrap();
+    let order: Vec<_> = e.store.items(pl).unwrap().iter().map(|i| i.id).collect();
+    assert_eq!(order, vec![i2, i1]);
+    e.store.undo(pl).unwrap().unwrap();
+    let order: Vec<_> = e.store.items(pl).unwrap().iter().map(|i| i.id).collect();
+    assert_eq!(order, vec![i1, i2]);
+
+    // Usunięcie pozycji też da się cofnąć.
+    ops::remove_item(&mut e.store, i1).unwrap();
+    assert_eq!(e.store.items(pl).unwrap().len(), 1);
+    e.store.undo(pl).unwrap().unwrap();
+    assert_eq!(e.store.items(pl).unwrap().len(), 2);
+}
+
+#[test]
+fn usuwanie_z_biblioteki_sprawdza_playlisty_i_historie() {
+    let mut e = env();
+    let pl = e.store.create_playlist("P").unwrap();
+    let item = e
+        .store
+        .add_media_to_playlist(pl, e.a)
+        .unwrap()
+        .created_items[0];
+
+    // Nagranie w playliście – blokada z nazwą playlisty.
+    assert_eq!(
+        ops::check_removal(&e.store, e.a).unwrap(),
+        RemovalCheck::InPlaylists(vec!["P".into()])
+    );
+    assert!(matches!(
+        ops::delete_media(&mut e.store, e.a, true),
+        Err(Error::MediaInUse)
+    ));
+    assert!(e.store.media(e.a).unwrap().is_some());
+
+    // Po usunięciu pozycji historia nadal odwołuje się do nagrania.
+    ops::remove_item(&mut e.store, item).unwrap();
+    assert_eq!(
+        ops::check_removal(&e.store, e.a).unwrap(),
+        RemovalCheck::NeedsHistoryClear
+    );
+    // Bez zgody na czyszczenie nic się nie dzieje.
+    assert!(ops::delete_media(&mut e.store, e.a, false).is_err());
+    assert!(e.store.media(e.a).unwrap().is_some());
+    // Ze zgodą: historia wyczyszczona, nagranie usunięte (plik też).
+    let rec = e.store.media(e.a).unwrap().unwrap();
+    let path = e.store.media_path(&rec);
+    ops::delete_media(&mut e.store, e.a, true).unwrap();
+    assert!(e.store.media(e.a).unwrap().is_none());
+    assert!(!path.exists());
+    assert_eq!(e.store.history_status(pl).unwrap().undo_steps, 0);
+
+    // Drugie nagranie nigdzie nieużywane – wolne.
+    assert_eq!(
+        ops::check_removal(&e.store, e.b).unwrap(),
+        RemovalCheck::Free
+    );
+}
+
+#[test]
+fn usuniecie_playlisty_zeruje_odwolania_w_sesji() {
+    let mut e = env();
+    let pl = e.store.create_playlist("P").unwrap();
+    let item = e
+        .store
+        .add_media_to_playlist(pl, e.a)
+        .unwrap()
+        .created_items[0];
+    let mut s = SessionState {
+        open_playlist: Some(pl),
+        ..Default::default()
+    };
+    s.files.panel = vec![FileRef::item(e.a, item)];
+    s.files.selected = Some(FileRef::item(e.a, item));
+    e.store.save_session(&s).unwrap();
+    e.store.delete_playlist(pl).unwrap();
+    let restored = e.store.load_session().unwrap();
+    assert_eq!(restored.state.open_playlist, None);
+    assert!(restored.state.files.panel.is_empty());
+    assert_eq!(restored.state.files.selected, None);
+}
+
+#[test]
+fn sesja_zapamietuje_panel_zaznaczenie_i_widok_widma() {
+    let mut e = env();
+    let mut s = SessionState {
+        files: tp_store::FilesState {
+            panel: vec![FileRef::media(e.a), FileRef::media(e.b)],
+            selected: Some(FileRef::media(e.b)),
+        },
+        ..Default::default()
+    };
+    // Widok widma zapisywany jak w `ViewChanged`: z `TimeView::to_ms`.
+    let (sr, total) = (44_100u32, 44_100u64 * 600);
+    let view = TimeView::from_ms(total, sr, 90_000, 20_000);
+    let (start_ms, visible_ms) = view.to_ms();
+    s.waveform = WaveformView {
+        start_ms,
+        visible_ms,
+    };
+    s.playback.position_ms = 91_500;
+    e.store.save_session(&s).unwrap();
+
+    let r = e.store.load_session().unwrap().state;
+    assert_eq!(r.files.panel, s.files.panel);
+    assert_eq!(r.files.selected, s.files.selected);
+    assert_eq!(r.playback.position_ms, 91_500);
+    // Przy otwarciu pliku widok wraca do zapisanego (dokładność do ms).
+    let back = TimeView::from_ms(total, sr, r.waveform.start_ms, r.waveform.visible_ms);
+    assert!((back.start() - view.start()).abs() < 50.0);
+    assert!((back.visible() - view.visible()).abs() < 50.0);
+    // Panel: kolejne i poprzednie pliki względem zaznaczenia (⏮ ⏭ na pasku).
+    assert_eq!(
+        files::neighbors(&r.files.panel, r.files.selected),
+        (true, false)
+    );
+    assert_eq!(
+        files::step(&r.files.panel, r.files.selected, -1),
+        Some(FileRef::media(e.a))
+    );
+}

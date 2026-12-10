@@ -1,0 +1,544 @@
+//! Układ bez nakładania (Faza 7): widoki egui rysowane bez okna (`egui::Context`
+//! z ustawionym `pixels_per_point`) w 6 językach, 3 układach, przy oknie 1300×850 px
+//! i skalowaniu 100/150/200% oraz przy minimalnym rozmiarze okna. Sprawdzane na kształtach
+//! wyjściowych: teksty nie nachodzą na siebie ani częściowo na przyciski/tła, nie
+//! wychodzą poza swój obszar w poziomie, a przyciski „Lekcji” mają co najmniej 48 pt.
+//! Czcionka jak w programie: Segoe UI z systemu (`tp_app::fonts`).
+
+use eframe::egui::{
+    self, epaint::ClippedShape, pos2, vec2, Color32, Pos2, RawInput, Rect, Shape, ViewportId,
+};
+use tp_app::controls::bar::{Bar, SilenceControls};
+use tp_app::controls::state::ControlInput;
+use tp_app::controls::Keymap;
+use tp_app::layout_view::{self, LessonHeader, MIN_WINDOW};
+use tp_app::layouts::{LayoutKind, PlanInput, Region, SideTab, LESSON_MIN_BUTTON};
+use tp_app::panels::{show_dialog, Dialog, FileRow, FilesPanel, PlaylistsPanel, PromptKind};
+use tp_app::settings::{ControlSettings, JumpBase, SettingsWindow};
+use tp_app::theme::Theme;
+use tp_app::update::{Banner, UpdateSettings};
+use tp_i18n::{I18n, Language};
+use tp_launcher::AppVersion;
+use tp_store::{FileRef, MediaId, PlaylistId, PlaylistRecord};
+
+/// Rozmiary okna w punktach egui: 1300×850 px przy 100/150/200% i najmniejsze okno.
+fn screens() -> Vec<(String, Vec2Ppp)> {
+    let mut v: Vec<(String, Vec2Ppp)> = [1.0f32, 1.5, 2.0]
+        .into_iter()
+        .map(|ppp| {
+            (
+                format!("1300x850@{}%", (ppp * 100.0) as u32),
+                Vec2Ppp {
+                    size: vec2(1300.0 / ppp, 850.0 / ppp),
+                    ppp,
+                },
+            )
+        })
+        .collect();
+    for ppp in [1.0f32, 2.0] {
+        v.push((
+            format!("min@{}%", (ppp * 100.0) as u32),
+            Vec2Ppp {
+                size: vec2(MIN_WINDOW[0], MIN_WINDOW[1]),
+                ppp,
+            },
+        ));
+    }
+    v
+}
+
+#[derive(Clone, Copy)]
+struct Vec2Ppp {
+    size: egui::Vec2,
+    ppp: f32,
+}
+
+fn context(lang: Language) -> (egui::Context, I18n) {
+    let ctx = egui::Context::default();
+    tp_app::fonts::install(&ctx);
+    egui_extras::install_image_loaders(&ctx);
+    Theme::base().apply(&ctx);
+    (ctx, I18n::new(lang))
+}
+
+fn raw_input(screen: Vec2Ppp, frame: u32) -> RawInput {
+    let mut raw = RawInput {
+        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, screen.size)),
+        time: Some(f64::from(frame) * 0.1),
+        ..Default::default()
+    };
+    raw.viewports
+        .entry(ViewportId::ROOT)
+        .or_default()
+        .native_pixels_per_point = Some(screen.ppp);
+    raw
+}
+
+/// Kilka klatek (rozmiary zapamiętywane z poprzedniej klatki), wynik ostatniej.
+fn render(
+    ctx: &egui::Context,
+    screen: Vec2Ppp,
+    mut ui_fn: impl FnMut(&mut egui::Ui),
+) -> Vec<ClippedShape> {
+    let mut shapes = Vec::new();
+    for frame in 0..5 {
+        let mut out = ctx.run_ui(raw_input(screen, frame), &mut ui_fn);
+        out.textures_delta.clear();
+        shapes = out.shapes;
+    }
+    shapes
+}
+
+#[derive(Debug, Clone)]
+struct TextBox {
+    text: String,
+    rect: Rect,
+    clip: Rect,
+}
+
+fn flatten(shape: &Shape, clip: Rect, texts: &mut Vec<TextBox>, boxes: &mut Vec<Rect>) {
+    match shape {
+        Shape::Vec(v) => v.iter().for_each(|s| flatten(s, clip, texts, boxes)),
+        // Każdy wiersz tekstu osobno: po zawiniętym tekście przycisk stoi w ostatnim
+        // wierszu, a prostokąt całego tekstu obejmowałby go niesłusznie.
+        Shape::Text(t) => {
+            for row in t.galley.rows.iter().filter(|r| !r.row.glyphs.is_empty()) {
+                let text: String = row.row.glyphs.iter().map(|g| g.chr).collect();
+                if text.trim().is_empty() {
+                    continue;
+                }
+                texts.push(TextBox {
+                    text,
+                    rect: row.rect_without_leading_space().translate(t.pos.to_vec2()),
+                    clip,
+                });
+            }
+        }
+        // Tła przycisków i wierszy; bez cieni (rozmyte) i obrazów (tekstura).
+        Shape::Rect(r)
+            if r.fill != Color32::TRANSPARENT && r.blur_width == 0.0 && r.brush.is_none() =>
+        {
+            let rect = r.rect.intersect(clip);
+            if rect.is_positive() {
+                boxes.push(rect);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn elided(shapes: &[ClippedShape]) -> Vec<String> {
+    fn walk(shape: &Shape, out: &mut Vec<String>) {
+        match shape {
+            Shape::Vec(v) => v.iter().for_each(|s| walk(s, out)),
+            Shape::Text(t) if t.galley.elided => out.push(t.galley.job.text.clone()),
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    shapes.iter().for_each(|s| walk(&s.shape, &mut out));
+    out
+}
+
+/// Część wspólna większa niż `eps` w obu osiach.
+fn overlaps(a: Rect, b: Rect, eps: f32) -> bool {
+    let i = a.intersect(b);
+    i.width() > eps && i.height() > eps
+}
+
+/// Zwraca opisy problemów: nakładające się teksty, tekst częściowo na wypełnionym
+/// prostokącie (przycisk, tło wiersza) i tekst ucięty w poziomie przez swój obszar.
+fn check_shapes(shapes: &[ClippedShape], screen: Rect) -> Vec<String> {
+    let mut texts = Vec::new();
+    let mut boxes = Vec::new();
+    for s in shapes {
+        flatten(
+            &s.shape,
+            s.clip_rect.intersect(screen),
+            &mut texts,
+            &mut boxes,
+        );
+    }
+    // Duże tła (panele, okna) nie są przyciskami.
+    boxes.retain(|b| b.area() < screen.area() * 0.2);
+    let visible: Vec<(TextBox, Rect)> = texts
+        .into_iter()
+        .filter_map(|t| {
+            let v = t.rect.intersect(t.clip);
+            v.is_positive().then_some((t, v))
+        })
+        .collect();
+    let mut problems = Vec::new();
+    for (t, v) in &visible {
+        if t.rect.left() < t.clip.left() - 1.0 || t.rect.right() > t.clip.right() + 1.0 {
+            problems.push(format!(
+                "tekst ucięty w poziomie: {:?} {:?} w {:?}",
+                t.text, t.rect, t.clip
+            ));
+        }
+        for b in &boxes {
+            let inside = b.expand(1.0).contains_rect(*v);
+            if overlaps(*v, *b, 1.0) && !inside {
+                problems.push(format!(
+                    "tekst {:?} {:?} częściowo na prostokącie {:?}",
+                    t.text, v, b
+                ));
+            }
+        }
+    }
+    for (i, (a, va)) in visible.iter().enumerate() {
+        for (b, vb) in &visible[i + 1..] {
+            if overlaps(*va, *vb, 1.0) {
+                problems.push(format!(
+                    "teksty nachodzą: {:?} {:?} i {:?} {:?}",
+                    a.text, va, b.text, vb
+                ));
+            }
+        }
+    }
+    problems
+}
+
+fn v(s: &str) -> AppVersion {
+    s.parse().unwrap()
+}
+
+struct Data {
+    rows: Vec<FileRow>,
+    playlists: Vec<PlaylistRecord>,
+    keymap: Keymap,
+    input: ControlInput,
+}
+
+fn data() -> Data {
+    let rows = (1..=3)
+        .map(|i| FileRow {
+            file: FileRef {
+                media: MediaId(i),
+                item: None,
+            },
+            name: format!("lekcja {i}.mp3"),
+            duration_ms: Some(65_000 * i as u64),
+            is_item: false,
+        })
+        .collect();
+    let playlists = (1..=2)
+        .map(|i| PlaylistRecord {
+            id: PlaylistId(i),
+            name: format!("Klasa {i}"),
+            position: i,
+            item_count: 3,
+            created_at: 0,
+            updated_at: 0,
+        })
+        .collect();
+    Data {
+        rows,
+        playlists,
+        keymap: Keymap::default(),
+        input: ControlInput {
+            has_file: true,
+            tempo: 1.0,
+            in_pause: true,
+            has_prev_file: true,
+            has_next_file: true,
+            ..Default::default()
+        },
+    }
+}
+
+fn banners() -> Vec<Banner> {
+    vec![
+        Banner::Updated {
+            version: v("1.3.0"),
+            previous: v("1.2.0"),
+            can_roll_back: true,
+        },
+        Banner::Available {
+            version: v("2.0.0"),
+            failed_before: true,
+            by_admin: false,
+        },
+    ]
+}
+
+/// Cały układ z prawdziwymi widgetami (widmo i linia szczegółowa – puste miejsce).
+fn draw_layout(ui: &mut egui::Ui, kind: LayoutKind, drawer_open: bool, d: &Data, i18n: &I18n) {
+    let banners = banners();
+    let input = PlanInput {
+        split_open: false,
+        drawer_open,
+    };
+    let bar = Bar {
+        input: &d.input,
+        keymap: &d.keymap,
+        i18n,
+        silence: SilenceControls {
+            offset_db: -30.0,
+            min_silence_ms: 700,
+        },
+        message: None,
+        notice: None,
+    };
+    let files = FilesPanel {
+        rows: &d.rows,
+        current: Some(d.rows[0].file),
+        playlists: &d.playlists,
+        busy: false,
+        i18n,
+    };
+    let playlists = PlaylistsPanel {
+        rows: &d.playlists,
+        open: Some(PlaylistId(1)),
+        busy: false,
+        has_files: true,
+        i18n,
+    };
+    let mut tab = SideTab::Playlists;
+    layout_view::show_plan(ui, kind, input, |ui, region| match region {
+        Region::Banner => {
+            layout_view::banner_bar(ui, &banners, i18n);
+        }
+        Region::LessonHeader => {
+            LessonHeader {
+                list: "Klasa 1",
+                file: Some("lekcja 1.mp3"),
+                time: Some("1:12 / 4:05".into()),
+                drawer_open,
+                banner: banners.get(1),
+                i18n,
+            }
+            .show(ui);
+        }
+        Region::Files => {
+            files.show(ui);
+        }
+        Region::Playlists => {
+            playlists.show(ui);
+        }
+        Region::SideTabs => {
+            layout_view::side_tabs(ui, &mut tab, i18n);
+            playlists.show(ui);
+        }
+        Region::Controls => {
+            bar.show(ui);
+        }
+        Region::LessonControls => {
+            bar.show_lesson(ui);
+        }
+        Region::SplitBar | Region::Waveform | Region::Detail => {
+            ui.allocate_space(ui.available_size());
+        }
+    });
+}
+
+fn screen_rect(s: Vec2Ppp) -> Rect {
+    Rect::from_min_size(Pos2::ZERO, s.size)
+}
+
+#[test]
+fn uklady_bez_nakladania_6_jezykow() {
+    let d = data();
+    let mut failures = Vec::new();
+    for lang in Language::ALL {
+        for kind in LayoutKind::ALL {
+            for (name, screen) in screens() {
+                let (ctx, i18n) = context(lang);
+                let shapes = render(&ctx, screen, |ui| draw_layout(ui, kind, true, &d, &i18n));
+                // Teksty skrócone „…” (informacyjnie, `--nocapture`): kandydaci do krótszego
+                // tłumaczenia.
+                for t in elided(&shapes) {
+                    println!("skrócony: {lang:?} {kind:?} {name}: {t:?}");
+                }
+                for p in check_shapes(&shapes, screen_rect(screen)) {
+                    failures.push(format!("{lang:?} {kind:?} {name}: {p}"));
+                }
+            }
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "{} problemów:\n{}",
+        failures.len(),
+        failures.join("\n")
+    );
+}
+
+/// Przyciski „Lekcji” (prostokąty przycisków na dole okna) mają co najmniej 48 pt.
+#[test]
+fn przyciski_lekcji_min_48() {
+    let d = data();
+    for lang in Language::ALL {
+        for (name, screen) in screens() {
+            let (ctx, i18n) = context(lang);
+            let shapes = render(&ctx, screen, |ui| {
+                draw_layout(ui, LayoutKind::Lesson, false, &d, &i18n)
+            });
+            let mut texts = Vec::new();
+            let mut boxes = Vec::new();
+            for s in &shapes {
+                flatten(&s.shape, s.clip_rect, &mut texts, &mut boxes);
+            }
+            // Wiersz(e) dużych przycisków: wypełnione prostokąty w dolnej części okna.
+            let bottom = screen.size.y * 0.6;
+            let buttons: Vec<&Rect> = boxes
+                .iter()
+                .filter(|b| b.top() > bottom && b.area() < screen.size.x * screen.size.y * 0.2)
+                .collect();
+            assert!(buttons.len() >= 6, "{lang:?} {name}: {buttons:?}");
+            for b in buttons {
+                assert!(
+                    b.width() >= LESSON_MIN_BUTTON - 0.5 && b.height() >= LESSON_MIN_BUTTON - 0.5,
+                    "{lang:?} {name}: przycisk {b:?}"
+                );
+                assert!(
+                    screen_rect(screen).contains_rect(*b),
+                    "{lang:?} {name}: poza oknem {b:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn ustawienia_mieszcza_sie_w_oknie() {
+    let keymap = Keymap::default();
+    let updates = UpdateSettings {
+        managed: true,
+        version: "1.2.0".into(),
+        auto: true,
+        auto_locked: true,
+        roll_back_to: Some("1.1.0".into()),
+        restart_ready: true,
+    };
+    let mut failures = Vec::new();
+    for lang in Language::ALL {
+        for (name, screen) in screens() {
+            let (ctx, i18n) = context(lang);
+            let mut win = SettingsWindow::default();
+            win.toggle();
+            win.expand_remote_keys();
+            let theme = Theme::base();
+            let controls = ControlSettings {
+                keymap: &keymap,
+                jump_base: JumpBase::default(),
+            };
+            let shapes = render(&ctx, screen, |ui| {
+                win.show(
+                    ui.ctx(),
+                    LayoutKind::Classic,
+                    &theme,
+                    &i18n,
+                    &updates,
+                    &controls,
+                );
+            });
+            let area = screen_rect(screen);
+            for p in check_shapes(&shapes, area) {
+                failures.push(format!("{lang:?} {name}: {p}"));
+            }
+            // Okno w całości na ekranie (treść przewijana).
+            let bounds = shapes
+                .iter()
+                .filter(|s| s.clip_rect.is_finite())
+                .map(|s| s.shape.visual_bounding_rect().intersect(s.clip_rect))
+                .filter(|r| r.is_finite() && r.is_positive())
+                .fold(Rect::NOTHING, |a, b| a.union(b));
+            if !area.expand(1.0).contains_rect(bounds) {
+                failures.push(format!("{lang:?} {name}: okno poza ekranem {bounds:?}"));
+            }
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "{} problemów:\n{}",
+        failures.len(),
+        failures.join("\n")
+    );
+}
+
+#[test]
+fn okna_dialogowe_bez_nakladania() {
+    let dialogs = || {
+        vec![
+            Dialog::prompt(
+                PromptKind::RenameFile(FileRef {
+                    media: MediaId(1),
+                    item: None,
+                }),
+                "lekcja 1",
+            ),
+            Dialog::prompt(PromptKind::SaveAs, ""),
+            Dialog::DeletePlaylist {
+                id: PlaylistId(1),
+                name: "Klasa 1".into(),
+                items: 12,
+            },
+            Dialog::RemoveMedia {
+                file: FileRef {
+                    media: MediaId(1),
+                    item: None,
+                },
+                name: "lekcja 1.mp3".into(),
+                clears_history: true,
+            },
+            Dialog::ExportMode { id: PlaylistId(1) },
+        ]
+    };
+    let mut failures = Vec::new();
+    for lang in Language::ALL {
+        for (name, screen) in screens() {
+            for mut dialog in dialogs() {
+                let (ctx, i18n) = context(lang);
+                let shapes = render(&ctx, screen, |ui| {
+                    show_dialog(ui.ctx(), &mut dialog, &i18n);
+                });
+                for p in check_shapes(&shapes, screen_rect(screen)) {
+                    failures.push(format!("{lang:?} {name} {dialog:?}: {p}"));
+                }
+            }
+            let (ctx, i18n) = context(lang);
+            let shapes = render(&ctx, screen, |ui| {
+                tp_app::update::view::show_confirm(ui.ctx(), &v("1.1.0"), &i18n);
+            });
+            for p in check_shapes(&shapes, screen_rect(screen)) {
+                failures.push(format!("{lang:?} {name} potwierdzenie: {p}"));
+            }
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "{} problemów:\n{}",
+        failures.len(),
+        failures.join("\n")
+    );
+}
+
+#[test]
+fn sprawdzenie_wykrywa_nakladanie() {
+    // Kontrola samego testu: dwa teksty w tym samym miejscu muszą zostać wykryte.
+    let (ctx, _) = context(Language::Pl);
+    let screen = Vec2Ppp {
+        size: vec2(400.0, 300.0),
+        ppp: 1.0,
+    };
+    let shapes = render(&ctx, screen, |ui| {
+        let p = ui.painter();
+        let font = egui::FontId::proportional(14.0);
+        p.text(
+            pos2(10.0, 10.0),
+            egui::Align2::LEFT_TOP,
+            "Wiedergabelisten",
+            font.clone(),
+            Color32::BLACK,
+        );
+        p.text(
+            pos2(40.0, 12.0),
+            egui::Align2::LEFT_TOP,
+            "Importieren",
+            font,
+            Color32::BLACK,
+        );
+    });
+    assert!(!check_shapes(&shapes, screen_rect(screen)).is_empty());
+}

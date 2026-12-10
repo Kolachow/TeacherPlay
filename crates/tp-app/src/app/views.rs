@@ -1,0 +1,246 @@
+//! Rysowanie trzech układów (PLAN.md §5–6) według [`layouts::plan`]. Każdy obszar to
+//! jeden z istniejących widgetów (widmo, linia szczegółowa, pasek, panele) – układy różnią
+//! się tylko rozmieszczeniem i stylem, stan (plik, pozycja, zoom, podgląd, historia)
+//! należy do okna głównego i przy przełączeniu zostaje bez zmian.
+
+use eframe::egui;
+use tp_audio::PlayerStatus;
+
+use super::TeacherPlayApp;
+use crate::autosplit::{SplitBar, SplitEvent};
+use crate::controls::{Bar, BarEvent, ControlInput};
+use crate::detail::{markers, DetailEvent, DetailLine};
+use crate::layout_view::{self, LessonHeader};
+use crate::layouts::{self, PlanInput, Region, SideTab};
+use crate::panels::{FilesEvent, FilesPanel, PlaylistsEvent, PlaylistsPanel};
+use crate::update::{banner::lesson_banner, BannerEvent};
+use crate::waveform::{Waveform, WaveformEvent};
+use tp_store::Marker;
+
+/// Zdarzenia zebrane z widgetów w tej klatce (stosowane po narysowaniu całości).
+#[derive(Default)]
+pub(super) struct FrameEvents {
+    pub wave: Vec<WaveformEvent>,
+    pub detail: Vec<DetailEvent>,
+    pub bar: Vec<BarEvent>,
+    pub split: Vec<SplitEvent>,
+    pub files: Vec<FilesEvent>,
+    pub playlists: Vec<PlaylistsEvent>,
+    pub open_settings: bool,
+    pub banner: Vec<BannerEvent>,
+}
+
+/// Dane klatki potrzebne kilku obszarom.
+struct Frame<'a> {
+    status: &'a PlayerStatus,
+    input: &'a ControlInput,
+    /// Fragment z linii szczegółowej (obramowanie na widmie).
+    highlight: Option<(u64, u64)>,
+}
+
+impl TeacherPlayApp {
+    /// Rysuje bieżący układ; zdarzenia trafiają do `ev`.
+    pub(super) fn draw_layout(
+        &mut self,
+        ui: &mut egui::Ui,
+        status: &PlayerStatus,
+        input: &ControlInput,
+        ev: &mut FrameEvents,
+    ) {
+        let kind = self.layout;
+        let plan_input = PlanInput {
+            split_open: self.split.is_some(),
+            drawer_open: self.drawer_open,
+        };
+        let mut frame = Frame {
+            status,
+            input,
+            highlight: None,
+        };
+        crate::layout_view::show_plan(ui, kind, plan_input, |ui, region| {
+            self.draw_region(ui, region, &mut frame, ev)
+        });
+    }
+
+    fn draw_region(
+        &mut self,
+        ui: &mut egui::Ui,
+        region: Region,
+        frame: &mut Frame<'_>,
+        ev: &mut FrameEvents,
+    ) {
+        match region {
+            Region::Banner => self.draw_banner(ui, ev),
+            Region::LessonHeader => self.draw_lesson_header(ui, frame, ev),
+            Region::Files => ev.files = self.files_panel().show(ui),
+            Region::Playlists => ev.playlists = self.playlists_panel().show(ui),
+            Region::SideTabs => self.draw_side_tabs(ui, ev),
+            Region::Controls => ev.bar = self.bar(frame.input).show(ui),
+            Region::LessonControls => ev.bar = self.bar(frame.input).show_lesson(ui),
+            Region::SplitBar => {
+                if let Some(split) = &self.split {
+                    ev.split = SplitBar {
+                        preview: split,
+                        i18n: &self.i18n,
+                    }
+                    .show(ui);
+                }
+            }
+            Region::Waveform => self.draw_waveform(ui, frame, ev),
+            Region::Detail => self.draw_detail(ui, frame, ev),
+        }
+    }
+
+    fn bar<'a>(&'a self, input: &'a ControlInput) -> Bar<'a> {
+        Bar {
+            input,
+            keymap: &self.keymap,
+            i18n: &self.i18n,
+            silence: self.silence_controls(),
+            message: self.message.as_deref(),
+            notice: self.notice.as_deref(),
+        }
+    }
+
+    fn files_panel(&self) -> FilesPanel<'_> {
+        FilesPanel {
+            rows: &self.rows,
+            current: self.current_ref(),
+            playlists: &self.playlist_rows,
+            busy: self.busy(),
+            i18n: &self.i18n,
+        }
+    }
+
+    fn playlists_panel(&self) -> PlaylistsPanel<'_> {
+        PlaylistsPanel {
+            rows: &self.playlist_rows,
+            open: self.session.open_playlist,
+            busy: self.busy(),
+            has_files: !self.rows.is_empty(),
+            i18n: &self.i18n,
+        }
+    }
+
+    /// Baner aktualizacji (wiersze komunikatów z „×”) i przycisk „Ustawienia” po prawej.
+    fn draw_banner(&self, ui: &mut egui::Ui, ev: &mut FrameEvents) {
+        let banners = self.update.banners();
+        let (open, events) = layout_view::banner_bar(ui, &banners, &self.i18n);
+        ev.open_settings |= open;
+        ev.banner = events;
+    }
+
+    /// Pliki i playlisty w jednym panelu z zakładkami (Studio, szuflada „Lekcji”).
+    fn draw_side_tabs(&mut self, ui: &mut egui::Ui, ev: &mut FrameEvents) {
+        layout_view::side_tabs(ui, &mut self.side_tab, &self.i18n);
+        match self.side_tab {
+            SideTab::Files => ev.files = self.files_panel().show(ui),
+            SideTab::Playlists => ev.playlists = self.playlists_panel().show(ui),
+        }
+    }
+
+    /// Nagłówek „Lekcji”: [☰ playlista] · nazwa pliku · pozycja / długość · Ustawienia.
+    fn draw_lesson_header(&mut self, ui: &mut egui::Ui, frame: &Frame<'_>, ev: &mut FrameEvents) {
+        let list = self
+            .session
+            .open_playlist
+            .and_then(|id| self.playlist_rows.iter().find(|p| p.id == id))
+            .map(|p| p.name.clone())
+            .unwrap_or_else(|| self.i18n.tr("pnl-files-title"));
+        let file = self.current_name();
+        let time = (file.is_some() && self.file.is_some()).then(|| {
+            let s = frame.status;
+            layouts::lesson_time(s.position, s.duration, s.sample_rate)
+        });
+        // Lekcja nie jest przerywana: jeden komunikat wymagający decyzji, małym
+        // tekstem; postęp i błędy pobierania widać w innych układach.
+        let banners = self.update.banners();
+        let out = LessonHeader {
+            list: &list,
+            file: file.as_deref(),
+            time,
+            drawer_open: self.drawer_open,
+            banner: lesson_banner(&banners),
+            i18n: &self.i18n,
+        }
+        .show(ui);
+        if out.toggle_drawer {
+            self.drawer_open = !self.drawer_open;
+        }
+        ev.open_settings |= out.open_settings;
+        ev.banner.extend(out.banner);
+    }
+
+    /// Nazwa otwartego (albo wczytywanego) pliku – jak w panelu plików.
+    pub(super) fn current_name(&self) -> Option<String> {
+        let current = self.current_ref()?;
+        if let Some(row) = self.rows.iter().find(|r| r.file == current) {
+            return Some(row.name.clone());
+        }
+        match (&self.file, &self.loading) {
+            (Some(f), _) => Some(f.media.original_name.clone()),
+            (None, Some(l)) => Some(l.name.clone()),
+            _ => None,
+        }
+    }
+
+    fn draw_detail(&mut self, ui: &mut egui::Ui, frame: &mut Frame<'_>, ev: &mut FrameEvents) {
+        if let Some(file) = self.file.as_ref() {
+            let out = DetailLine::new(&file.data, &self.theme.waveform, &self.i18n)
+                .markers(&file.markers)
+                .cursor(Some(frame.status.source_position))
+                .show(ui, &mut self.detail);
+            ev.detail = out.events;
+            frame.highlight = out.fragment.map(|s| (s.source.start, s.source.end));
+        } else {
+            ui.label(self.i18n.tr("detail-empty"));
+        }
+    }
+
+    fn draw_waveform(&mut self, ui: &mut egui::Ui, frame: &Frame<'_>, ev: &mut FrameEvents) {
+        let style = self.layout.waveform_style();
+        let editing = self.layout.editing_tools();
+        if let Some(file) = self.file.as_mut() {
+            // W podglądzie auto-podziału stare znaczniki części są rysowane w nowym
+            // miejscu (kreski podglądu), a nie w starym. Bez narzędzi edycji („Lekcja”)
+            // podgląd jest ukryty, ale nie zamknięty – wraca po przełączeniu układu.
+            let (ticks, preview) = match self.split.as_ref().filter(|_| editing) {
+                Some(split) => {
+                    let replaced = split.plan.replaced_markers();
+                    let kept: Vec<Marker> = file
+                        .markers
+                        .iter()
+                        .filter(|m| !replaced.contains(&m.id))
+                        .cloned()
+                        .collect();
+                    (markers::marker_ticks(&kept), split.plan.preview_ticks())
+                }
+                None => (markers::marker_ticks(&file.markers), Vec::new()),
+            };
+            let out = Waveform::new(&file.data, &self.theme.waveform, &self.i18n)
+                .cursor(Some(frame.status.source_position))
+                .playing(frame.input.playing)
+                .markers(&ticks)
+                .part_preview(&preview)
+                .highlight(frame.highlight)
+                .editable(style.editable)
+                .label_scale(style.label_scale)
+                .show(ui, &mut file.view);
+            ev.wave = out.events;
+        } else if let Some(loading) = &self.loading {
+            ui.centered_and_justified(|ui| {
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.label(
+                        self.i18n
+                            .tr_args("app-analyzing", &[("name", loading.name.as_str().into())]),
+                    );
+                });
+            });
+        } else {
+            ui.centered_and_justified(|ui| {
+                ui.label(self.i18n.tr("app-empty-hint"));
+            });
+        }
+    }
+}
