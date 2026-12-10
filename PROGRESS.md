@@ -75,6 +75,7 @@
     - [x] Runda 2: panele, Ustawienia, przerwy, opisy w UI (uwagi 1–6) – `ui-dev`, medium
     - [ ] Renderer wgpu (DirectX 12) – próba z pomiarem (uwaga 8, decyzja autora) – `ui-dev`, high
     - [ ] Tłumaczenia nowych tekstów – `translator`, medium; pełne testy
+      - `translator`, 10.12.2026: ES/IT/FR/DE po 12 kluczy (8 nowych z rundy 2, nowy `dl-empty`, 3 × `history-part-note-*`); PL/EN: 3 × `history-part-note-*` małą literą w formie wpisu historii (jak `history-detail-*`); `tp-i18n`, `i18n_keys`, `layout_overlap` – OK
   - [ ] Wydanie 1.1.0 i test aktualizacji
 
 ## Decyzje autora (10.12.2026)

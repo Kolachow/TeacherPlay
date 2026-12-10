@@ -391,9 +391,9 @@ history-detail-list-remove = usunięcie listy fragmentów
 history-detail-list-replace = zastąpienie listy fragmentów
 history-detail-list-move = przeniesienie listy fragmentów
 history-detail-list-load = wczytanie listy fragmentów
-history-part-note-set = Opis części
-history-part-note-edit = Zmiana opisu części
-history-part-note-remove = Usunięcie opisu części
+history-part-note-set = dodanie opisu części
+history-part-note-edit = zmiana opisu części
+history-part-note-remove = usunięcie opisu części
 
 # 1.1 – runda 2 po teście (panele, Ustawienia, przerwy, opisy części)
 pnl-more = Więcej poleceń

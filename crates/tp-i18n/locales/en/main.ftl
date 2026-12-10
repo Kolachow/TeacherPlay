@@ -376,9 +376,9 @@ history-detail-list-remove = fragment list deleted
 history-detail-list-replace = fragment list replaced
 history-detail-list-move = fragment list moved
 history-detail-list-load = fragment list loaded
-history-part-note-set = Part description
-history-part-note-edit = Edit part description
-history-part-note-remove = Remove part description
+history-part-note-set = part description added
+history-part-note-edit = part description changed
+history-part-note-remove = part description removed
 
 # 1.1 – round 2 after testing (panels, Settings, gaps, part descriptions)
 pnl-more = More commands
