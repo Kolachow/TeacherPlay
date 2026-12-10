@@ -440,6 +440,7 @@ Legenda effort: **low** mechaniczne (szkielety, konfiguracja, tłumaczenia wedł
 | | Renderer wgpu (DirectX 12) zamiast glow – próba z pomiarem płynności, rozmiaru i zgodności (uwaga 8) | `ui-dev` | Opus 5.5 | high |
 | | Uwagi po drugim teście 1.1: dymek zamiast komunikatu w widmie, zmiana szerokości paneli (§13 uwagi 13–14) | `ui-dev` | Opus 5.5 | medium |
 | | Uwagi po drugim teście 1.1: pozostałe komunikaty jako dymek, przycisk czyszczenia linii (§13 uwagi 15–16) | `ui-dev` | Opus 5.5 | medium |
+| | Położenie i krycie dymka (§13 uwaga 17) | `ui-dev` | Opus 5.5 | medium |
 | | Wydanie 1.1.0: build, podpis, publikacja, test aktualizacji 1.0.x → 1.1.0 | `release-eng` + autor | Opus 5.5 | medium |
 
 Od 9.12.2026 (decyzja autora) wszystkie zadania wykonuje Opus 5.5; effort według legendy.
@@ -687,3 +688,4 @@ Uwagi autora po teście wersji 1.0. Zmieniają §1 (punkt 5), §5 (obsługa widm
 14. Szerokość panelu „Playlisty” można zmieniać przeciągnięciem granicy z panelem „Zapisane fragmenty”, tak samo jak granicę między „Zapisanymi fragmentami” a „Wczytanymi plikami”.
 15. Pozostałe krótkie komunikaty informacyjne (np. dodanie do kolejki, aktualność podziału na części, „nic do odtworzenia”, „brak zaznaczonych części”, raporty eksportu i importu playlisty, pominięte pliki, brakujący plik, informacja o historii przy usuwaniu nagrania) też pokazują się jako dymek z uwagi 13 zamiast w oknie widma (decyzja autora). Okna wymagające decyzji zostają oknami.
 16. W linii szczegółowej jest przycisk z ikoną (gumka `clear`), który czyści linię z wrzuconych fragmentów, z podpowiedzią po najechaniu i cofaniem Ctrl+Z.
+17. Dymek (uwagi 13 i 15) pojawia się na wysokości listy „Wczytane pliki”, a nie w oknie widma, i ma mniej przezroczyste tło (uwaga autora po trzecim teście, 10.12.2026). Pozostałe zmiany z drugiego testu autor przyjął.
