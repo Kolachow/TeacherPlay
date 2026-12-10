@@ -43,9 +43,8 @@ pub struct Bar<'a> {
     pub keymap: &'a Keymap,
     pub i18n: &'a I18n,
     pub silence: SilenceControls,
+    /// Błąd (informacje idą do dymków, uwaga 15).
     pub message: Option<&'a str>,
-    /// Informacja (nie błąd), np. wynik eksportu playlisty.
-    pub notice: Option<&'a str>,
     /// Licznik czasu (pozycja, długość) – [`crate::layouts::bar_time`]; `None` bez nagrania.
     pub time: Option<(String, String)>,
 }
@@ -94,9 +93,6 @@ impl Bar<'_> {
             if let Some(msg) = self.message {
                 style::vsep(ui, row_h * 0.7);
                 ui.colored_label(ui.visuals().error_fg_color, msg);
-            } else if let Some(note) = self.notice {
-                style::vsep(ui, row_h * 0.7);
-                ui.label(note);
             }
             // Licznik czasu przy prawej krawędzi (w ostatnim wierszu, gdy się mieści).
             if let Some(c) = &clock {
@@ -238,8 +234,6 @@ impl Bar<'_> {
             }
             if let Some(msg) = self.message {
                 ui.colored_label(ui.visuals().error_fg_color, msg);
-            } else if let Some(note) = self.notice {
-                ui.label(note);
             }
         });
         ui.add_space(6.0);

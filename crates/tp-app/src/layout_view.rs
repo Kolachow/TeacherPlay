@@ -320,7 +320,8 @@ impl HeaderAction {
             Some(icon) => style::icon_button(ui, icon, &self.label, &self.tip, self.enabled),
             None => ui
                 .add_enabled(self.enabled, self.button(ui))
-                .on_hover_text(self.tip.as_str()),
+                .on_hover_text(self.tip.as_str())
+                .on_disabled_hover_text(self.tip.as_str()),
         }
     }
 

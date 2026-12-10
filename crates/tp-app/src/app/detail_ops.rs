@@ -291,7 +291,6 @@ impl TeacherPlayApp {
         if load.loaded.is_none() {
             self.seq = None;
             self.reload_file_at(resume);
-            self.notice = None;
             self.message = Some(crate::app::user_error(
                 &self.i18n,
                 "err-open-file",
@@ -318,7 +317,6 @@ impl TeacherPlayApp {
             );
         } else {
             self.message = None;
-            self.notice = None;
         }
     }
 

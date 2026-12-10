@@ -356,7 +356,6 @@ fn draw_layout(
             min_silence_ms: 700,
         },
         message: None,
-        notice: None,
         time: Some(("1:16,4".into(), "12:41".into())),
     };
     let files = FilesPanel {

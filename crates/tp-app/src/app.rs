@@ -13,6 +13,8 @@
 //! (pauza, znacznik, nazwa) tworzy playlistę „Moja playlista” z całą listą.
 
 mod detail_ops;
+#[cfg(test)]
+mod notice_tests;
 mod views;
 
 use std::path::PathBuf;
@@ -48,7 +50,7 @@ use crate::panels::{
 };
 use crate::settings::{ControlSettings, JumpBase, SettingsEvent, SettingsWindow};
 use crate::theme::{Accent, Mode, Theme};
-use crate::toast::Toasts;
+use crate::toast::{ToastKind, Toasts};
 use crate::update::{BannerEvent, StateChangeError, UpdateUi};
 use crate::waveform::view::TimeView;
 use crate::waveform::{edit, Selection, WaveformData, WaveformEvent, WaveformState};
@@ -213,9 +215,9 @@ pub struct TeacherPlayApp {
     file: Option<OpenFile>,
     loading: Option<Loading>,
     job: Option<Job>,
-    /// Błąd (czerwony) albo informacja (szara) na pasku – tylko jedno naraz.
+    /// Błąd (czerwony) na pasku. Informacje i krótkie błędy-zdarzenia idą do dymków
+    /// ([`Self::info`], [`Self::toast_error`], uwaga 15).
     message: Option<String>,
-    notice: Option<String>,
     /// Linia szczegółowa i zapisane fragmenty otwartej playlisty (odświeżane przy zmianach).
     detail: DetailData,
     /// Stan widgetu linii (zaznaczona część, przeciąganie, pole przerwy).
@@ -367,7 +369,6 @@ impl TeacherPlayApp {
             loading: None,
             job: None,
             message,
-            notice: None,
             detail: DetailData::default(),
             line: LineState::new(),
             marker_strip: MarkerStripState::new(),
@@ -438,7 +439,6 @@ impl TeacherPlayApp {
     /// dziennika; techniczne `detail` tylko w `logs\app.log`.
     fn error(&mut self, key: &str, subject: Option<&str>, detail: impl std::fmt::Display) {
         self.log(&format!("{key}: {}: {detail}", subject.unwrap_or("-")));
-        self.notice = None;
         self.message = Some(user_error(&self.i18n, key, subject));
     }
 
@@ -449,9 +449,16 @@ impl TeacherPlayApp {
         );
     }
 
+    /// Informacja bez decyzji: dymek (uwaga 15); stary błąd z paska znika jak dotąd.
     fn info(&mut self, text: String) {
         self.message = None;
-        self.notice = Some(text);
+        self.toasts.show(text, ToastKind::Info, Instant::now());
+    }
+
+    /// Błąd-zdarzenie, który wymaga uwagi, ale nie decyzji: dymek z wyglądem błędu.
+    fn toast_error(&mut self, text: String) {
+        self.message = None;
+        self.toasts.show(text, ToastKind::Error, Instant::now());
     }
 
     /// Błąd z `tp-store` jako komunikat w bieżącym języku.
@@ -462,7 +469,6 @@ impl TeacherPlayApp {
     /// Jak [`Self::store_error`], z rodzajem operacji (eksport i import playlisty mają
     /// własne komunikaty, np. „plik za duży”).
     fn store_error_in(&mut self, e: &tp_store::Error, op: StoreOp) {
-        self.notice = None;
         self.message = Some(match known_store_error(&self.i18n, e, op) {
             Some(text) => text,
             None => {
@@ -479,7 +485,6 @@ impl TeacherPlayApp {
                 name.as_deref().unwrap_or("-")
             ));
         }
-        self.notice = None;
         self.message = Some(load_error_text(&self.i18n, &e));
     }
 
@@ -632,7 +637,6 @@ impl TeacherPlayApp {
             return;
         }
         self.message = None;
-        self.notice = None;
         self.spawn_job(move |dirs| import_paths(dirs, &paths, open));
     }
 
@@ -674,8 +678,7 @@ impl TeacherPlayApp {
                 self.refresh_panel();
                 self.refresh_history();
                 if skipped > 1 {
-                    self.notice = None;
-                    self.message = Some(
+                    self.toast_error(
                         self.i18n
                             .tr_args("err-files-skipped", &[("count", (skipped as i64).into())]),
                     );
@@ -732,7 +735,6 @@ impl TeacherPlayApp {
             JobResult::Exported(Err(e)) => self.store_error_in(&e, StoreOp::Export),
             JobResult::Imported(Err(e)) => self.store_error_in(&e, StoreOp::Import),
             JobResult::ImportRejected(r) => {
-                self.notice = None;
                 self.message = Some(match r {
                     Rejected::Video => self.i18n.tr("err-import-video"),
                     Rejected::Unsupported(_) | Rejected::Unreadable(_) => {
@@ -769,15 +771,13 @@ impl TeacherPlayApp {
             .as_ref()
             .is_some_and(|s| s.media_path(&media).is_file());
         if !present {
-            self.notice = None;
-            self.message = Some(self.i18n.tr_args(
+            self.toast_error(self.i18n.tr_args(
                 "pnl-err-missing-file",
                 &[("name", media.original_name.as_str().into())],
             ));
             return;
         }
         self.message = None;
-        self.notice = None;
         self.player.unload();
         self.seq = None;
         self.file = None;
@@ -1602,7 +1602,7 @@ impl TeacherPlayApp {
                 let text = self
                     .i18n
                     .tr_args("pnl-err-in-use", &[("names", names.join(", ").into())]);
-                self.toasts.show(text, Instant::now());
+                self.toasts.show(text, ToastKind::Info, Instant::now());
             }
             Ok(RemovalCheck::Confirm(warnings)) => {
                 self.dialog = Some(Dialog::RemoveMedia {
@@ -1628,8 +1628,7 @@ impl TeacherPlayApp {
             Err(tp_store::Error::HistoryMismatch(key))
                 if key == ops::HISTORY_REFERENCES_MEDIA_KEY =>
             {
-                self.notice = None;
-                self.message = Some(self.i18n.tr(&key));
+                self.toast_error(self.i18n.tr(&key));
             }
             Err(e) => self.store_error(&e),
         }
@@ -1715,7 +1714,6 @@ impl TeacherPlayApp {
         };
         if let Some(path) = picked {
             self.message = None;
-            self.notice = None;
             self.spawn_job(move |dirs| {
                 let mut store = match Store::open(dirs) {
                     Ok(s) => s,
@@ -1764,7 +1762,6 @@ impl TeacherPlayApp {
             ExportMode::ModificationsOnly
         };
         self.message = None;
-        self.notice = None;
         self.spawn_job(move |dirs| {
             JobResult::Exported(
                 Store::open(dirs)
@@ -2009,11 +2006,9 @@ impl TeacherPlayApp {
         match e {
             StateChangeError::NotManaged => {}
             StateChangeError::NotAllowed => {
-                self.notice = None;
                 self.message = Some(self.i18n.tr("set-auto-update-admin"));
             }
             StateChangeError::Changed => {
-                self.notice = None;
                 self.message = Some(self.i18n.tr("upd-err-changed"));
             }
             StateChangeError::Store(detail) => self.error("upd-err-state", None, detail),
@@ -2065,7 +2060,6 @@ impl TeacherPlayApp {
             self.dirs.as_ref().map(DataDir::logs_dir).as_deref(),
             &[format!("okno plików: {e}")],
         );
-        self.notice = None;
         self.message = Some(self.i18n.tr("err-file-dialog"));
     }
 }

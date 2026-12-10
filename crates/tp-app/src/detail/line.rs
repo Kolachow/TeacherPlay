@@ -185,12 +185,14 @@ impl DetailLineView<'_> {
                 icon_only: true,
                 ..Default::default()
             },
+            // Gumka z napisem „Wyczyść” (uwaga 16): sama ikona była za mało widoczna,
+            // zwłaszcza wygaszona przy pustej linii. Przy pustej linii nieaktywna, ale widoczna.
             HeaderAction {
                 label: i18n.tr("detail-clear"),
                 tip: i18n.tr("detail-clear-tip"),
                 enabled: !self.parts.is_empty(),
                 icon: Some(Icon::Clear),
-                icon_only: true,
+                icon_only: false,
                 ..Default::default()
             },
             HeaderAction {

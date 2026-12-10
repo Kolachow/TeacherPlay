@@ -128,7 +128,6 @@ impl TeacherPlayApp {
             i18n: &self.i18n,
             silence: self.silence_controls(),
             message: self.message.as_deref(),
-            notice: self.notice.as_deref(),
             time,
         }
     }
