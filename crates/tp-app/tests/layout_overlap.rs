@@ -378,74 +378,83 @@ fn draw_layout(
     } else {
         SideTab::Playlists
     };
-    layout_view::show_plan(ui, kind, input, |ui, region| match region {
-        Region::Banner => {
-            layout_view::banner_bar(ui, &banners, Some("Klasa 1  ·  lekcja 1.mp3"), i18n);
-        }
-        Region::LessonHeader => {
-            LessonHeader {
-                list: "Klasa 1",
-                file: Some("lekcja 1.mp3"),
-                time: Some("1:12 / 4:05".into()),
-                drawer_open,
-                banner: banners.get(1),
-                i18n,
+    layout_view::show_plan(ui, kind, input, |ui, region| {
+        RECTS.with(|r| r.borrow_mut().push((region, ui.max_rect())));
+        match region {
+            Region::Banner => {
+                layout_view::banner_bar(ui, &banners, Some("Klasa 1  ·  lekcja 1.mp3"), i18n);
             }
-            .show(ui);
-        }
-        Region::Files => {
-            files.show(ui);
-        }
-        Region::Playlists => {
-            playlists.show(ui);
-        }
-        Region::SideTabs => {
-            layout_view::side_tabs(ui, &mut tab, i18n);
-            if tab == SideTab::DetailLists {
-                lists.show(ui);
-            } else {
+            Region::LessonHeader => {
+                LessonHeader {
+                    list: "Klasa 1",
+                    file: Some("lekcja 1.mp3"),
+                    time: Some("1:12 / 4:05".into()),
+                    drawer_open,
+                    banner: banners.get(1),
+                    i18n,
+                }
+                .show(ui);
+            }
+            Region::Files => {
+                files.show(ui);
+            }
+            Region::Playlists => {
                 playlists.show(ui);
             }
-        }
-        Region::DetailLists => {
-            lists.show(ui);
-        }
-        Region::Detail => {
-            DetailLineView {
-                parts: &parts,
-                title: line_title.clone(),
-                start: Some(StartMarker {
-                    item: DetailItemId(1),
-                    at: 48_000,
-                }),
-                cursor: Some((DetailItemId(4), 96_000)),
-                focused: true,
-                can_save: true,
-                colors: &theme.waveform,
-                metrics: theme.metrics,
-                i18n,
+            Region::SideTabs => {
+                layout_view::side_tabs(ui, &mut tab, i18n);
+                if tab == SideTab::DetailLists {
+                    lists.show(ui);
+                } else {
+                    playlists.show(ui);
+                }
             }
-            .show(ui, &mut line_state);
-        }
-        Region::DetailBar => {
-            let show = HeaderAction {
-                label: i18n.tr("detail-show"),
-                tip: i18n.tr("detail-show-tip"),
-                enabled: true,
-                ..Default::default()
-            };
-            layout_view::panel_header(ui, &line_title, &[show], i18n);
-        }
-        Region::Controls => {
-            bar.show(ui);
-        }
-        Region::LessonControls => {
-            bar.show_lesson(ui);
-        }
-        Region::SplitBar | Region::Waveform => {
-            ui.allocate_space(ui.available_size());
+            Region::DetailLists => {
+                lists.show(ui);
+            }
+            Region::Detail => {
+                DetailLineView {
+                    parts: &parts,
+                    title: line_title.clone(),
+                    start: Some(StartMarker {
+                        item: DetailItemId(1),
+                        at: 48_000,
+                    }),
+                    cursor: Some((DetailItemId(4), 96_000)),
+                    focused: true,
+                    can_save: true,
+                    colors: &theme.waveform,
+                    metrics: theme.metrics,
+                    i18n,
+                }
+                .show(ui, &mut line_state);
+            }
+            Region::DetailBar => {
+                let show = HeaderAction {
+                    label: i18n.tr("detail-show"),
+                    tip: i18n.tr("detail-show-tip"),
+                    enabled: true,
+                    ..Default::default()
+                };
+                layout_view::panel_header(ui, &line_title, &[show], i18n);
+            }
+            Region::Controls => {
+                bar.show(ui);
+            }
+            Region::LessonControls => {
+                bar.show_lesson(ui);
+            }
+            Region::SplitBar | Region::Waveform => {
+                ui.allocate_space(ui.available_size());
+            }
         }
     });
+}
+
+thread_local! {
+    /// Wnętrza kart obszarów z ostatniej klatki – do szukania granic paneli.
+    static RECTS: std::cell::RefCell<Vec<(Region, Rect)>> =
+        const { std::cell::RefCell::new(Vec::new()) };
 }
 
 fn screen_rect(s: Vec2Ppp) -> Rect {
@@ -803,6 +812,144 @@ fn okna_dialogowe_bez_nakladania() {
             });
             for p in check_shapes(&shapes, screen_rect(screen)) {
                 failures.push(format!("{lang:?} {name} potwierdzenie: {p}"));
+            }
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "{} problemów:\n{}",
+        failures.len(),
+        failures.join("\n")
+    );
+}
+
+/// Jedna klatka z wejściem `events`; zwraca kształty i obszary kart.
+fn frame_with(
+    ctx: &egui::Context,
+    screen: Vec2Ppp,
+    frame: u32,
+    events: Vec<egui::Event>,
+    ui_fn: &mut dyn FnMut(&mut egui::Ui),
+) -> (Vec<ClippedShape>, Vec<(Region, Rect)>) {
+    RECTS.with(|r| r.borrow_mut().clear());
+    let mut raw = raw_input(screen, frame);
+    raw.events = events;
+    let mut out = ctx.run_ui(raw, ui_fn);
+    out.textures_delta.clear();
+    (out.shapes, RECTS.with(|r| r.borrow().clone()))
+}
+
+fn region_rect(rects: &[(Region, Rect)], region: Region) -> Rect {
+    rects
+        .iter()
+        .find(|(r, _)| *r == region)
+        .map(|(_, rect)| *rect)
+        .unwrap_or_else(|| panic!("brak obszaru {region:?}"))
+}
+
+/// Granica dwóch kart obok siebie: środek odstępu między nimi, w połowie wysokości.
+fn boundary(rects: &[(Region, Rect)], left: Region, right: Region) -> Pos2 {
+    let (l, r) = (region_rect(rects, left), region_rect(rects, right));
+    let top = l.top().max(r.top());
+    let bottom = l.bottom().min(r.bottom());
+    pos2((l.right() + r.left()) / 2.0, (top + bottom) / 2.0)
+}
+
+/// Przeciąga myszą z `from` do `to`; zwraca numer następnej klatki.
+fn drag(
+    ctx: &egui::Context,
+    screen: Vec2Ppp,
+    mut frame: u32,
+    from: Pos2,
+    to: Pos2,
+    ui_fn: &mut dyn FnMut(&mut egui::Ui),
+) -> u32 {
+    let button = |pos, pressed| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: Default::default(),
+    };
+    let mid = pos2((from.x + to.x) / 2.0, from.y);
+    for events in [
+        vec![egui::Event::PointerMoved(from)],
+        vec![button(from, true)],
+        vec![egui::Event::PointerMoved(mid)],
+        vec![egui::Event::PointerMoved(to)],
+        vec![egui::Event::PointerMoved(to)],
+        vec![button(to, false)],
+        vec![egui::Event::PointerGone],
+    ] {
+        frame_with(ctx, screen, frame, events, ui_fn);
+        frame += 1;
+    }
+    frame
+}
+
+/// Uwaga 14: obie granice w „Klasycznym” (pliki | zapisane fragmenty | playlisty)
+/// przeciągnięte do skrajnych położeń – bez nakładania, panele nie węższe od minimum;
+/// granica „Playlist” naprawdę się przesuwa.
+#[test]
+fn granice_paneli_w_skrajnych_polozeniach() {
+    let d = data();
+    let mut failures = Vec::new();
+    for lang in Language::ALL {
+        for (name, screen) in screens() {
+            let right_end = screen.size.x;
+            for (pl_to, dl_to) in [
+                (0.0, 0.0),
+                (0.0, right_end),
+                (right_end, 0.0),
+                (right_end, right_end),
+            ] {
+                let (ctx, i18n) = context(lang);
+                let mut ui_fn = |ui: &mut egui::Ui| {
+                    draw_layout(ui, LayoutKind::Classic, true, false, &d, &i18n)
+                };
+                let mut f = 0;
+                let mut rects = Vec::new();
+                for _ in 0..4 {
+                    rects = frame_with(&ctx, screen, f, Vec::new(), &mut ui_fn).1;
+                    f += 1;
+                }
+                let before = region_rect(&rects, Region::Playlists).width();
+                let from = boundary(&rects, Region::DetailLists, Region::Playlists);
+                f = drag(&ctx, screen, f, from, pos2(pl_to, from.y), &mut ui_fn);
+                let rects = frame_with(&ctx, screen, f, Vec::new(), &mut ui_fn).1;
+                f += 1;
+                let after = region_rect(&rects, Region::Playlists).width();
+                let moved_ok = if pl_to == 0.0 {
+                    after >= before - 0.5
+                } else {
+                    after <= before + 0.5
+                };
+                if !moved_ok {
+                    failures.push(format!("{lang:?} {name}: playlisty {before} -> {after}"));
+                }
+                if name == "1300x850@100%" && (after - before).abs() < 20.0 {
+                    failures.push(format!(
+                        "{lang:?} {name}: granica playlist się nie przesuwa ({before} -> {after})"
+                    ));
+                }
+                let from = boundary(&rects, Region::Files, Region::DetailLists);
+                f = drag(&ctx, screen, f, from, pos2(dl_to, from.y), &mut ui_fn);
+                let mut shapes = Vec::new();
+                let mut rects = Vec::new();
+                for _ in 0..3 {
+                    (shapes, rects) = frame_with(&ctx, screen, f, Vec::new(), &mut ui_fn);
+                    f += 1;
+                }
+                let case = format!("{lang:?} {name} playlisty→{pl_to} fragmenty→{dl_to}");
+                for p in check_shapes(&shapes, screen_rect(screen)) {
+                    failures.push(format!("{case}: {p}"));
+                }
+                // Każdy panel ma sensowną szerokość i leży w oknie.
+                for region in [Region::Files, Region::DetailLists, Region::Playlists] {
+                    let r = region_rect(&rects, region);
+                    if r.width() < 60.0 || r.right() > screen.size.x + 0.5 {
+                        failures.push(format!("{case}: {region:?} {r:?}"));
+                    }
+                }
             }
         }
     }

@@ -39,6 +39,7 @@ pub mod renderer;
 pub mod settings;
 pub mod style;
 pub mod theme;
+pub mod toast;
 pub mod update;
 pub mod waveform;
 pub mod window_state;

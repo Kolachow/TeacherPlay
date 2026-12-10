@@ -58,6 +58,7 @@ impl TeacherPlayApp {
             drawer_open: self.drawer_open,
             detail_closed: self.detail_closed,
         };
+        self.toast_area = None;
         let mut frame = Frame { status, input };
         crate::layout_view::show_plan(ui, kind, plan_input, |ui, region| {
             self.draw_region(ui, region, &mut frame, ev)
@@ -88,7 +89,12 @@ impl TeacherPlayApp {
                     .show(ui);
                 }
             }
-            Region::Waveform => self.draw_waveform(ui, frame, ev),
+            Region::Waveform => {
+                // Obszar dymka (uwaga 13): karta widma – bez przycisków, kliknięcia i tak
+                // przechodzą przez dymek.
+                self.toast_area = Some(ui.max_rect());
+                self.draw_waveform(ui, frame, ev)
+            }
             Region::Detail => self.draw_detail(ui, frame, ev),
             Region::DetailBar => self.draw_detail_bar(ui, ev),
             Region::DetailLists => ev.lists = self.lists_panel().show(ui),

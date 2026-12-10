@@ -48,6 +48,7 @@ use crate::panels::{
 };
 use crate::settings::{ControlSettings, JumpBase, SettingsEvent, SettingsWindow};
 use crate::theme::{Accent, Mode, Theme};
+use crate::toast::Toasts;
 use crate::update::{BannerEvent, StateChangeError, UpdateUi};
 use crate::waveform::view::TimeView;
 use crate::waveform::{edit, Selection, WaveformData, WaveformEvent, WaveformState};
@@ -258,6 +259,10 @@ pub struct TeacherPlayApp {
     update: UpdateUi,
     /// Uchwyt okna programu (HWND) – właściciel okien plików, żeby były modalne.
     owner_hwnd: file_dialog::Owner,
+    /// Dymek z krótkim komunikatem (uwaga 13) i obszar widma z ostatniej klatki, nad którym
+    /// się pokazuje.
+    toasts: Toasts,
+    toast_area: Option<egui::Rect>,
     /// Zapamiętany rozmiar i położenie okna już zastosowane (pierwsza klatka).
     window_restored: bool,
     /// Pliki upuszczone albo wybrane w trakcie innego zadania (P3-D3).
@@ -388,6 +393,8 @@ impl TeacherPlayApp {
             drawer_open: false,
             update,
             owner_hwnd: None,
+            toasts: Toasts::default(),
+            toast_area: None,
             window_restored: false,
             queue: PathQueue::default(),
             playhead: crate::playhead::Playhead::new(),
@@ -1590,12 +1597,12 @@ impl TeacherPlayApp {
             .map(|r| r.name.clone())
             .unwrap_or_default();
         match ops::check_removal(store, file.media) {
+            // Nic nie jest usuwane; informacja w dymku, który sam znika (uwaga 13).
             Ok(RemovalCheck::InPlaylists(names)) => {
-                self.notice = None;
-                self.message = Some(
-                    self.i18n
-                        .tr_args("pnl-err-in-use", &[("names", names.join(", ").into())]),
-                );
+                let text = self
+                    .i18n
+                    .tr_args("pnl-err-in-use", &[("names", names.join(", ").into())]);
+                self.toasts.show(text, Instant::now());
             }
             Ok(RemovalCheck::Confirm(warnings)) => {
                 self.dialog = Some(Dialog::RemoveMedia {
@@ -1981,6 +1988,17 @@ impl TeacherPlayApp {
     }
 
     /// Zamyka okno i uruchamia program ponownie przez launcher (`on_exit`).
+    /// Dymek nad dolną częścią widma (bez widma – okna); następna klatka tylko na start
+    /// zanikania i w jego trakcie.
+    fn paint_toast(&mut self, ctx: &egui::Context) {
+        let now = Instant::now();
+        let area = self.toast_area.unwrap_or_else(|| ctx.content_rect());
+        self.toasts.paint(ctx, area, now);
+        if let Some(after) = self.toasts.next_repaint(now) {
+            ctx.request_repaint_after(after);
+        }
+    }
+
     fn restart(&mut self, ctx: &egui::Context) {
         if self.update.prepare_restart() {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
@@ -2285,6 +2303,7 @@ impl eframe::App for TeacherPlayApp {
             None => DialogResult::Pending,
         };
         self.apply_dialog_result(dialog_result);
+        self.paint_toast(&ctx);
         self.save_session(&ctx);
         if std::mem::take(&mut self.open_requested) {
             self.pick_files();

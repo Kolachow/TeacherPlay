@@ -37,13 +37,17 @@ fn central_reserve(kind: LayoutKind) -> f32 {
     }
 }
 
+/// Najwęższy panel „Playlisty” w „Klasycznym” (nagłówek z przyciskami i stopka).
+const PLAYLISTS_MIN_WIDTH: f32 = 240.0;
+
 /// Rozmiary paneli: (zmienny rozmiar, domyślny, minimalny).
 /// Rozmiary obejmują kartę (margines zewnętrzny i wewnętrzny, [`style::card_frame`]).
 pub fn panel_size(kind: LayoutKind, region: Region) -> (bool, Option<f32>, Option<f32>) {
     match (kind, region) {
         (LayoutKind::Classic, Region::Detail) => (true, Some(190.0), Some(140.0)),
         (LayoutKind::Classic, Region::Waveform) => (true, Some(280.0), Some(160.0)),
-        (LayoutKind::Classic, Region::Playlists) => (false, None, Some(300.0)),
+        // Granica z „Zapisanymi fragmentami” przeciągana jak granica z plikami (uwaga 14).
+        (LayoutKind::Classic, Region::Playlists) => (true, Some(300.0), Some(PLAYLISTS_MIN_WIDTH)),
         (LayoutKind::Classic, Region::DetailLists) => (true, Some(270.0), Some(190.0)),
         (LayoutKind::Studio, Region::Detail) => (true, Some(200.0), Some(140.0)),
         (_, Region::SideTabs) => (true, Some(310.0), Some(250.0)),
