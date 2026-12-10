@@ -437,6 +437,7 @@ Legenda effort: **low** mechaniczne (szkielety, konfiguracja, tłumaczenia wedł
 | | Opisy części na widmie – dane (migracja, cofanie, eksport) | `rust-dev` | Opus 5.5 | medium |
 | | Uwagi autora po teście 1.1: panele, Ustawienia, przerwy, opisy w UI (§13 uwagi 1–6) | `ui-dev` | Opus 5.5 | medium |
 | | Tłumaczenia tekstów z uwag po teście 1.1 | `translator` | Opus 5.5 | medium |
+| | Renderer wgpu (DirectX 12) zamiast glow – próba z pomiarem płynności, rozmiaru i zgodności (uwaga 8) | `ui-dev` | Opus 5.5 | high |
 | | Wydanie 1.1.0: build, podpis, publikacja, test aktualizacji 1.0.x → 1.1.0 | `release-eng` + autor | Opus 5.5 | medium |
 
 Od 9.12.2026 (decyzja autora) wszystkie zadania wykonuje Opus 5.5; effort według legendy.
@@ -674,3 +675,7 @@ Uwagi autora po teście wersji 1.0. Zmieniają §1 (punkt 5), §5 (obsługa widm
 - Kursor odtwarzania przesuwa się w każdej klatce, bez skoków większych niż czas jednej klatki, przy 60 i 144 Hz; licznik czasu zmienia się w każdej klatce i zgadza się z kursorem.
 - „Zapisz jako…” tworzy playlistę z tymi samymi plikami, pauzami, linią szczegółową i zapisanymi listami co bieżąca.
 - Opis części przetrwa restart, zmianę progu ciszy (zostaje przy najbliższej części w tym samym miejscu nagrania) oraz eksport i import `.tpplaylist`.
+
+**Decyzje autora do uwag po teście (10.12.2026)**
+- Uwaga 8: przyczyną przywieszania są blokady sterownika OpenGL (Intel Arc) w rendererze glow biblioteki eframe; obejście (dodatkowe klatki po zmianie rozmiaru) jest wdrożone. Autor zlecił **próbę renderera wgpu (DirectX 12)** z pomiarem płynności, rozmiaru `.exe` i zgodności. Jeśli wypadnie lepiej, §3.1 zmieni się z glow na wgpu; jeśli gorzej, zostaje glow z obejściem.
+- Przerwa po bloku dodanym do linii szczegółowej, gdy pauza tuż za nim nie jest zaznaczona: domyślne **0,6 s** (jak w kodzie). Gdy pauza za blokiem jest zaznaczona, przerwa = jej długość.

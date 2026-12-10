@@ -73,10 +73,12 @@
     - [x] Ikony przycisków 1.1 – `designer`, medium; 11 SVG w `design/final/icons/svg-1.1/`, podgląd `design/final/icons/png-1.1/preview.png`, Canva `DAHdRiJCYtM` str. 27–37
     - [x] Opisy części – dane – `rust-dev`, medium, 10.12.2026; migracja 4 (`part_note`), `.tpplaylist` v3, komendy `part-note-set/edit/remove`; notatka „Notatki Fazy 9 – opisy części (API dla UI)”. Otwarte: 3 klucze Fluent `history-part-note-*` – do tego czasu pada `tp-app --test i18n_keys`
     - [ ] Runda 2: panele, Ustawienia, przerwy, opisy w UI (uwagi 1–6) – `ui-dev`, medium
+    - [ ] Renderer wgpu (DirectX 12) – próba z pomiarem (uwaga 8, decyzja autora) – `ui-dev`, high
     - [ ] Tłumaczenia nowych tekstów – `translator`, medium; pełne testy
   - [ ] Wydanie 1.1.0 i test aktualizacji
 
 ## Decyzje autora (10.12.2026)
+- Po rundzie 1 uwag (10.12.2026): próba renderera **wgpu (DirectX 12)** zamiast glow (przywieszanie przy maksymalizacji to blokady sterownika OpenGL); przerwa po bloku dodanym do linii przy niezaznaczonej pauzie za nim = **0,6 s** (jak w kodzie).
 - Uwagi po teście 1.1 w oknie (10.12.2026): 11 punktów w PLAN.md §13. Przeciąganie po „Wykryj części”: każda wykryta część osobno, a wykryta część złożona z kilku mniejszych przechodzi jako cała grupa (decyzja autora).
 - Wersja 1.1 (Faza 9, PLAN.md §13): autor w „O programie” – **Mariusz Kolasiński**; przewijanie klikiem na **linijce czasu** (klik w widmo zaznacza część); linia szczegółowa przyjmuje części **z różnych nagrań**, zapis z playlistą i cofanie Ctrl+Z; nowy wygląd – **najpierw 3 makiety** w Canva do wyboru.
 - Okno konsoli przy starcie (błąd 1.0.0/1.0.1: `teacherplay-app.exe` z podsystemem konsoli): poprawka **tylko w wersji 1.1**, bez osobnego wydania 1.0.2 (decyzja autora 10.12.2026).
