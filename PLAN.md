@@ -31,7 +31,7 @@ Repozytorium: `github.com/Kolachow/TeacherPlay`, licencja **GPL-3.0-or-later** (
 | 2 | Próg ciszy | Globalny suwak czułości (dB) + minimalna długość ciszy |
 | 3 | Edycja pauzy | Pod widmem długość pauzy. Klik → wpisanie nowej wartości (pauza trwa tyle, ile wpisano: wydłużenie dokłada ciszę, skrócenie ją obcina). Przycisk „×” → pauza pomijana przy odtwarzaniu |
 | 4 | Tempo | 0,25×–2,0×, krok 0,25×, bez zmiany wysokości dźwięku |
-| 5 | Linia szczegółowa | Tylko jeden fragment naraz (pauza albo część z dźwiękiem), na całą szerokość, ze znacznikami i opisami |
+| 5 | Linia szczegółowa | Tylko jeden fragment naraz (pauza albo część z dźwiękiem), na całą szerokość, ze znacznikami i opisami. **Od wersji 1.1: wiele części z różnych nagrań w dowolnej kolejności – §13** |
 | 6 | Cofanie | Undo/Redo (Ctrl+Z / Ctrl+Y) **oraz** przyciski graficzne |
 | 7 | Playlisty | Każda playlista ma własną kopię modyfikacji. PPM na pliku → „Wyślij do playlisty…” kopiuje nagranie z modyfikacjami |
 | 8 | Dane | `%APPDATA%\TeacherPlay`, import/eksport playlist |
@@ -290,7 +290,7 @@ Przy dwóch instalacjach naraz („tylko dla mnie” i „dla wszystkich”) dei
 └──────────────────────────────────────────────────────────────────────────────┘
 ```
 - Zoom widma: Ctrl+kółko lub pinch na touchpadzie, przewijanie poziome: kółko/Shift+kółko lub przeciąganie.
-- Klik na widmie = przejście do miejsca. Dwuklik na fragmencie albo przycisk w menu kontekstowym = przeniesienie do linii szczegółowej.
+- Klik na widmie = przejście do miejsca. Dwuklik na fragmencie albo przycisk w menu kontekstowym = przeniesienie do linii szczegółowej. **Od wersji 1.1 zmienione – patrz §13** (klik zaznacza część, przewijanie z linijki czasu, dwuklik odtwarza część).
 - W linii szczegółowej: klik = dodaj znacznik, przeciągnij = przesuń, PPM = edytuj opis/usuń.
 - Ikony przycisków + tooltipy w bieżącym języku; skrót klawiszowy widoczny w tooltipie.
 
@@ -421,6 +421,15 @@ Legenda effort: **low** mechaniczne (szkielety, konfiguracja, tłumaczenia wedł
 | | Układ przy skalowaniu 100–200% i długich tekstach DE/FR (nakładanie w panelu playlist) | `ui-dev` | Opus 5.5 | medium |
 | | Próg wersji z jedną dozwoloną poprzednią wersją (decyzja autora 10.12.2026) | `release-eng` | Opus 5.5 | high |
 | **8. Wydanie 1.0** | Build, podpis (Mariusz), publikacja, test aktualizacji 1.0 → 1.0.1 → rollback | autor + `release-eng` | Opus 5.5 | medium |
+| **9. Wersja 1.1** (§13) | Makiety 3 stylów okna w Canva, wybór autora | `designer` | Opus 5.5 | medium |
+| | Ustawienia: „O programie” (autor, licencja, wersja, GitHub) i „Sprawdź aktualizacje teraz” | `ui-dev` | Opus 5.5 | medium |
+| | Odtwarzanie zakresu (do końca części) i sekwencji zakresów z różnych nagrań w silniku | `audio-expert` | Opus 5.5 | xhigh |
+| | Model danych linii szczegółowej (sekwencja części z różnych nagrań, migracja, komendy cofania) | `rust-dev` | Opus 5.5 | high |
+| | Interakcje: klik = zaznaczenie części, linijka czasu = przewijanie, dwuklik = odtworzenie części; linia szczegółowa z przeciąganiem, kolejnością i PLAY od początku lub znacznika | `ui-dev` | Opus 5.5 | high |
+| | Nowy wygląd według wybranej makiety, ikony i widmo ostre przy 100–200% | `ui-dev` (+ `designer` do grafik) | Opus 5.5 | high |
+| | Tłumaczenia nowych kluczy (ES/IT/FR/DE) | `translator` | Opus 5.5 | medium |
+| | Przegląd zmian 1.1 (odtwarzanie, dane, cofanie) | `reviewer` | Opus 5.5 | high |
+| | Wydanie 1.1.0: build, podpis, publikacja, test aktualizacji 1.0.x → 1.1.0 | `release-eng` + autor | Opus 5.5 | medium |
 
 Od 9.12.2026 (decyzja autora) wszystkie zadania wykonuje Opus 5.5; effort według legendy.
 
@@ -592,3 +601,34 @@ Raportuj tylko konkretne błędy ze scenariuszem awarii. Nie przepisuj kodu.
 - Instalator: 6 języków, oba tryby instalacji, sprawdzenie GitHub nigdy nie trwa dłużej niż 3 s (test z zablokowaną siecią i z wolnym łączem).
 - Deinstalacja z obiema opcjami zaznaczonymi nie zostawia żadnego pliku, katalogu ani klucza rejestru TeacherPlay (także w profilach innych użytkowników przy instalacji dla wszystkich).
 - Wszystkie pliki `.exe` podpisane certyfikatem autora.
+
+---
+
+## 13. Wersja 1.1 (Faza 9) – wymagania autora z 10.12.2026
+
+Uwagi autora po teście wersji 1.0. Zmieniają §1 (punkt 5), §5 (obsługa widma) i §7.1 (grafiki); w razie sprzeczności ważniejsza jest ta sekcja.
+
+**Ustawienia**
+- Sekcja „O programie”: autor **Mariusz Kolasiński**, licencja GPL-3.0-or-later (z linkiem do pełnego tekstu i do `THIRD-PARTY-NOTICES.txt`), numer wersji, link do repozytorium GitHub.
+- Przycisk **„Sprawdź aktualizacje teraz”** w Ustawienia → Aktualizacje: natychmiastowe sprawdzenie GitHub z wynikiem w oknie (brak nowszej wersji / nowsza wersja i dalej jak baner / brak połączenia). Przy wstrzymanych aktualizacjach (`pinned`) tylko informuje, nie instaluje.
+
+**Widmo i części nagrania**
+- **Pojedynczy klik** na części z dźwiękiem zaznacza całą część (wyróżnienie, bez przewijania).
+- **Przewijanie** w dowolne miejsce: klik na **linijce czasu** nad widmem.
+- **Dwuklik** na części odtwarza tylko tę część i zatrzymuje się na pauzie po niej (dokładnie na końcu części, przy każdym tempie 0,25–2,0×). Linię szczegółową otwiera się teraz przeciągnięciem części albo z menu kontekstowego („Dodaj do linii szczegółowej”).
+
+**Linia szczegółowa (zastępuje „tylko jeden fragment naraz”)**
+- Przyjmuje **wiele części**, także **z różnych nagrań** (np. dialog z lekcji 1 i 3), w dowolnej kolejności: dodawanie przeciągnięciem z widma lub z menu, zmiana kolejności przeciąganiem, usuwanie.
+- Gdy linia szczegółowa jest aktywna (fokus), **PLAY** odtwarza jej części po kolei od początku linii albo od znacznika ustawionego myszką na linii.
+- Układ linii zapisuje się z playlistą, wraca po restarcie i każda zmiana cofa się Ctrl+Z.
+
+**Wygląd**
+- Nowoczesny, atrakcyjny wygląd, który sprawia wrażenie grafiki w wysokiej rozdzielczości: ikony rysowane z SVG w rozdzielczości ekranu (ostre przy 100–200%), wygładzone widmo, spójne zaokrąglenia, odstępy i typografia.
+- Najpierw `designer` przygotowuje w Canva **3 makiety całego okna** w różnych stylach; autor wybiera jedną, dopiero potem `ui-dev` wdraża. Motywy kolorów, tryb jasny/ciemny i 3 układy zostają.
+
+**Kryteria akceptacji 1.1**
+- Dwuklik zatrzymuje odtwarzanie na końcu części (bez słyszalnego fragmentu następnej) przy tempie 0,25×, 1,0× i 2,0×.
+- Linia szczegółowa z częściami z 2 różnych nagrań gra je po kolei bez przerwy dłuższej niż ustawiona pauza; PLAY od znacznika zaczyna od znacznika.
+- Zmiany w linii szczegółowej cofa Ctrl+Z i przywraca restart programu.
+- Ikony i widmo bez rozmycia przy skalowaniu 100%, 150% i 200%.
+- Aktualizacja 1.0.x → 1.1.0 zachowuje dane (migracja bazy z kopią przed migracją, rollback do 1.0.x przywraca kopię bazy zgodnie z §4.3).

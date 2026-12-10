@@ -54,8 +54,18 @@
   - [x] Instalacja 1.0.0 z Eksploratora (autor, 10.12.2026)
   - [x] Build (133d504), podpis i publikacja 1.0.1 – koordynator na polecenie autora (10.12.2026); `Subject DN taki sam jak w poprzednim wydaniu`; v1.0.1 = „latest”, pliki zgodne z `SHA256SUMS`
   - [x] Test §12: aktualizacja 1.0.0 → 1.0.1, dane i skrót bez zmian, „Wróć…” do 1.0.0, tekst o nowej wersji przy starcie – autor: OK (10.12.2026). Odczyt koordynatora po teście: `current.json` active 1.0.0, previous 1.0.1, pinned true, 4 starty potwierdzone, brak nieudanych; `versions\` 1.0.0 i 1.0.1 – oba `teacherplay-app.exe` z ważnym podpisem; kopia bazy `snapshots\1.0.0`; jeden skrót na pulpicie
+- [ ] Faza 9 – Wersja 1.1 (PLAN.md §13; czeka na „start” autora)
+  - [ ] Makiety 3 stylów okna (Canva) i wybór autora
+  - [ ] Ustawienia: „O programie” i „Sprawdź aktualizacje teraz”
+  - [ ] Silnik: odtwarzanie zakresu i sekwencji zakresów z różnych nagrań
+  - [ ] Dane: linia szczegółowa jako sekwencja części (migracja, cofanie)
+  - [ ] Interakcje widma i linia szczegółowa w UI
+  - [ ] Nowy wygląd według makiety, ostre ikony i widmo
+  - [ ] Tłumaczenia, przegląd, pełne testy
+  - [ ] Wydanie 1.1.0 i test aktualizacji
 
 ## Decyzje autora (10.12.2026)
+- Wersja 1.1 (Faza 9, PLAN.md §13): autor w „O programie” – **Mariusz Kolasiński**; przewijanie klikiem na **linijce czasu** (klik w widmo zaznacza część); linia szczegółowa przyjmuje części **z różnych nagrań**, zapis z playlistą i cofanie Ctrl+Z; nowy wygląd – **najpierw 3 makiety** w Canva do wyboru.
 - Instalacja „dla wszystkich”, ochrona przed podrzuconym DLL: **statyczny CRT** (`+crt-static`), `/DEPENDENTLOADFLAG:0x800` i podpięcie `harden_dll_search()` w tp-app (po sprawdzeniu GPU/OpenGL). Katalog `versions\` w ProgramData zostaje zapisywalny dla użytkowników, zgodnie z planem.
 - Inno Setup 6: zgoda na zwykłą instalację do `D:\DevTools\InnoSetup6`, łącznie z wpisem w rejestrze („Programy i funkcje”).
 - Rollback przywraca snapshot tylko przy zmianie schematu bazy (bez zmian w kodzie Fazy 5).
