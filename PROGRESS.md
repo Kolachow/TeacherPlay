@@ -47,6 +47,13 @@
   - [x] Układ przy skalowaniu 100–200% i długich tekstach DE/FR (nakładanie w panelu playlist), komunikaty błędów bez tekstu technicznego – notatka „Notatki Fazy 7 – układ przy skalowaniu”
   - [x] Próg wersji z jedną dozwoloną poprzednią wersją (decyzja autora 10.12.2026) – notatka „Notatki Fazy 7 – poprawki z przeglądu…”, punkt „Próg z jedną poprzednią wersją”
 - [ ] Faza 8 – Wydanie 1.0
+  - [x] Wersja 1.0.0 w repozytorium, sprawdzenia (fmt, clippy, test, deny, licencje) – notatka „Notatki Fazy 8”
+  - [x] Build próbny 1.0.0, `sign.ps1 -DryRun`, `publish.ps1 -DryRun`; notatki wydania 1.0.0 i 1.0.1 (6 języków); `scripts\bump-version.ps1` dla 1.0.1; instrukcja dla autora – „Faza 8 – instrukcja dla autora”
+  - [ ] Build po commicie, podpis 1.0.0 (autor, SimplySign)
+  - [ ] Publikacja v1.0.0 na GitHub (autor)
+  - [ ] Instalacja 1.0.0 z Eksploratora (autor)
+  - [ ] Build, podpis i publikacja 1.0.1 (autor)
+  - [ ] Test §12: aktualizacja 1.0.0 → 1.0.1, dane i skrót bez zmian, „Wróć…” do 1.0.0, tekst o nowej wersji przy starcie (autor)
 
 ## Decyzje autora (10.12.2026)
 - Instalacja „dla wszystkich”, ochrona przed podrzuconym DLL: **statyczny CRT** (`+crt-static`), `/DEPENDENTLOADFLAG:0x800` i podpięcie `harden_dll_search()` w tp-app (po sprawdzeniu GPU/OpenGL). Katalog `versions\` w ProgramData zostaje zapisywalny dla użytkowników, zgodnie z planem.
@@ -478,3 +485,137 @@
 - Panel playlist: nagłówek → lista (przewijana, wysokość = reszta minus stopka) → stopka zawijana; przy braku miejsca na stopkę i 2 wiersze listy „Importuj/Eksportuj” w menu nagłówka. Pasek: etykieta + suwak (próg ciszy, min. cisza, tempo) przechodzą razem do nowego wiersza. „Lekcja”: „POMIŃ PAUZĘ” w drugim wierszu, gdy nie mieści się obok (szerokość z bieżącego tekstu). Ustawienia: `vscroll`, szerokość/wysokość ograniczone ekranem; okna dialogowe i potwierdzenie powrotu – szerokość z ekranu, przyciski zawijane.
 - Test `crates\tp-app\tests\layout_overlap.rs` (bez okna, Segoe UI z systemu): 6 języków × 3 układy × (1300×850 px przy 100/150/200%, minimalne okno przy 100/200%) + Ustawienia z rozwiniętymi klawiszami pilota + 5 okien dialogowych + potwierdzenie powrotu. Sprawdza wiersze tekstu: brak nakładania, brak częściowego wejścia na tła przycisków, brak ucięcia w poziomie; okno Ustawień na ekranie; przyciski „Lekcji” ≥ 48 pt. Kontrola: ze starym panelem playlist i bez ograniczenia wysokości test wykrywa nakładanie (172 problemy). `-- --nocapture` wypisuje teksty skrócone „…” – obecnie żaden.
 - Komunikaty błędów: `err-open-file` pokazuje nazwę pliku, `err-data`/`err-edit`/`pnl-err-playlist`/`upd-err-state` – nowy klucz `err-see-log` („szczegóły w dzienniku programu”, 6 języków); tekst `Display` błędu tylko w `logs\app.log`. Wideo bez zmian (`err-video-not-supported`); `DecodeError::UnsupportedFormat` przy analizie → `err-unsupported-format`. Test `app::error_text_tests`.
+
+## Notatki Fazy 8 – przygotowanie wydania 1.0.0 (`release-eng`, 10.12.2026)
+- **Wersja 1.0.0:** `[workspace.package] version` w `Cargo.toml` (+ 7 pakietów `tp-*` w `Cargo.lock`). `crates\tp-store\Cargo.toml`: zależność `tp-core = { version = "0.1.0", path = … }` zamieniona na samo `path` (wymaganie `^0.1.0` blokowało każdą wersję ≥ 1.0.0). `.iss` i VERSIONINFO obu exe biorą wersję z `Cargo.toml` – bez zmian. Testy z „0.1.0” to dane testowe (etykiety kopii bazy), nie wersja produktu. Sprawdzenia OK: `cargo fmt --check`, `clippy -D warnings`, `cargo test --workspace`, `cargo deny check`, `third-party-notices.ps1 -Check`.
+- **Build próbny** `build-release.ps1 -Version 1.0.0` (drzewo z niezatwierdzoną zmianą wersji, więc `build-info.json` ma `dirty: true`): `teacherplay-app.exe` 11 850 752 B (11,30 MiB ≤ 15), `TeacherPlay.exe` 937 472 B (0,89 MiB ≤ 1), `TeacherPlay-1.0.0-setup.exe` 6 532 898 B (6,23 MiB ≤ 10), `teacherplay-app-1.0.0.zip` 5 742 817 B (5,48 MiB), `ProductVersion` 1.0.0 w obu exe i instalatorze, zip zgodny z limitami tp-update. Ten build służy tylko do prób – autor buduje ponownie po commicie (`-Force`).
+- **Nowe zabezpieczenie:** `sign.ps1` odmawia podpisu, a `publish.ps1` publikacji buildu z `dirty: true` (w `-DryRun` ostrzeżenie/problem). Wcześniej publish sprawdzał tylko, czy drzewo jest czyste w chwili publikacji.
+- **Dry-run:** `sign.ps1 -Version 1.0.0 -DryRun` (odczyt magazynu): certyfikat Certum widoczny w `CurrentUser\My` (odcisk `8BC7D11A…93BB`, ważny do 2027-11-30), ostrzeżenia: pierwsze podpisanie (pusty `release-signing.json`) i build `dirty`; polecenia w kolejności §4.6. `publish.ps1 -Version 1.0.0 -NotesFile docs\release-notes\1.0.0.md -DryRun`: kod 1, 7 problemów – zgodnie z oczekiwaniem: brak `signed` w `build-info.json`, brak podpisu (2 exe, instalator, exe w zip), pusty Subject DN, niezatwierdzone zmiany; GitHub: `gh` zalogowany, brak znacznika i wydań (`releases/latest` = 404 → `--latest`). `publish.ps1 -Version 1.0.1 -DryRun` przy Cargo 1.0.0 – odmowa (wersja różni się od `Cargo.toml`). Kontrola zgodności `ProductVersion` z `-Version` obejmuje oba exe i instalator.
+- **Co czyta klient aktualizacji (`tp-update`, `crates\tp-update\src\github.rs`):** tylko `GET /repos/Kolachow/TeacherPlay/releases/latest`; odrzuca wydanie z `draft` albo `prerelease` = true i znacznik z SemVer pre-release; z zasobów potrzebuje dokładnie `teacherplay-app-X.Y.Z.zip` i `SHA256SUMS` (nazwa i rozmiar z API, adresy `releases/download/vX.Y.Z/<nazwa>` buduje sam). Instalator (`installer\include\github-check.iss`) czyta to samo `releases/latest`, pomija szkic i pre-release i potrzebuje `TeacherPlay-X.Y.Z-setup.exe` + `SHA256SUMS`. Osobnego manifestu nie ma. `publish.ps1` tworzy szkic, wgrywa instalator, zip i `SHA256SUMS`, sprawdza nazwy i rozmiary, potem `--draft=false --prerelease=false --latest` i kontroluje `isDraft`/`isPrerelease`. Wydanie testowe 1.0.1 **musi** więc być zwykłym wydaniem „latest” – jako pre-release program by go nie zobaczył.
+- **Kolejność podpisu (`sign.ps1`)** zgodna z §4.6: `teacherplay-app.exe` → `TeacherPlay.exe` → nowy zip z podpisanym exe → ISCC z `/DSign` (podpisuje `unins000.exe` i Setup w trakcie kompilacji) → kontrola instalatora → atomowa podmiana.
+- **Notatki wydania:** `docs\release-notes\1.0.0.md` (PL, EN, ES, IT, FR, DE) i `docs\release-notes\1.0.1.md` – przekazywane przez istniejący parametr `publish.ps1 -NotesFile`.
+- **1.0.1 do testu aktualizacji:** nowy `scripts\bump-version.ps1 -Version X.Y.Z` – zmienia `Cargo.toml` (atomowo) i wersje `tp-*` w `Cargo.lock` (`cargo metadata --offline`), sprawdza, że w `Cargo.lock` nie zmieniło się nic więcej, przy błędzie przywraca oba pliki; odmawia przy niezatwierdzonych zmianach i przy wersji nie wyższej niż obecna; nie robi commitu. Sprawdzony na klonie repozytorium w `D:\DevCache\temp` (0.1.0 → 1.0.1: 7 pakietów; błąd `cargo metadata` → przywrócenie). W repozytorium wersja zostaje 1.0.0.
+
+## Faza 8 – instrukcja dla autora
+Wszystkie komendy w zwykłym oknie PowerShell (Terminal Windows) w katalogu repozytorium, **nie** w sesji Claude Code. Na początku każdego okna:
+```powershell
+cd "D:\PROGRAMY CLAUDE\TeacherPlay"
+. .\scripts\dev-env.ps1
+```
+
+### 0. Przygotowanie (raz)
+Główna sesja zatwierdza i wysyła zmiany Fazy 8 (wersja 1.0.0, notatki, skrypty). Potem:
+```powershell
+git pull
+git status            # „nothing to commit, working tree clean”, gałąź main = origin/main
+gh auth status        # „Logged in to github.com account …” (konto z prawem zapisu)
+.\scripts\build-release.ps1 -Version 1.0.0 -Force
+```
+Widać: kolejne kroki `==> …` z `OK:`, w kroku wersji `OK: commit <hash>` **bez** „UWAGA: … niezatwierdzone zmiany”, na końcu rozmiary i `GOTOWE`. Katalog `D:\DevCache\release\1.0.0\` (próbny build zostaje zastąpiony). Trwa kilka–kilkanaście minut (testy).
+
+### (a) SimplySign Desktop i certyfikat
+1. Uruchom SimplySign Desktop, zaloguj się (kod z aplikacji SimplySign na telefonie). Ikona w zasobniku pokazuje połączenie.
+2. Sprawdź certyfikat (tylko odczyt):
+```powershell
+Get-ChildItem Cert:\CurrentUser\My -CodeSigningCert | Where-Object Issuer -match 'Certum' | Format-List Subject, Issuer, Thumbprint, NotBefore, NotAfter
+.\scripts\sign.ps1 -Version 1.0.0 -DryRun
+```
+Widać: dokładnie jeden certyfikat (Issuer z „Certum”, `NotAfter` w przyszłości), a w próbie `OK: certyfikat <odcisk>, ważny do …`, `Subject DN: …`, ostrzeżenie o pierwszym podpisaniu (brak Subject DN poprzedniego wydania – to normalne), polecenia `[próba] signtool sign …` w kolejności `teacherplay-app.exe`, `TeacherPlay.exe`, zip, ISCC z podpisem Setup i `unins000.exe`, i `PRÓBA zakończona - niczego nie podpisano.` Gdy certyfikatu nie widać: SimplySign nie jest zalogowany albo certyfikat nie jest zarejestrowany w magazynie Windows (w SimplySign Desktop: „Zarejestruj certyfikaty”/„Register certificates”).
+
+### (b) Podpis i weryfikacja
+```powershell
+.\scripts\sign.ps1 -Version 1.0.0
+```
+Widać: `OK: teacherplay-app.exe podpisany`, `OK: TeacherPlay.exe podpisany`, zip, kompilacja ISCC (podpis Setup i deinstalatora), `Kontrola końcowa` z `Valid, SHA-256, znacznik czasu` dla 3 plików, `UWAGA: zapisano Subject DN w scripts\release-signing.json` i `GOTOWE`. SimplySign może prosić o potwierdzenie przy każdym podpisie. Przy przerwie (sieć, serwer znacznika czasu) uruchom ponownie – podpisane pliki są pomijane.
+
+Zatwierdź plik certyfikatu (tylko on może się różnić od commitu builda):
+```powershell
+git add scripts\release-signing.json
+git commit -m "chore(release): record signing certificate"
+git push
+```
+Weryfikacja:
+```powershell
+$st = (Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\signtool.exe" | Sort-Object FullName | Select-Object -Last 1).FullName
+$r = 'D:\DevCache\release\1.0.0'
+& $st verify /pa /v "$r\bin\teacherplay-app.exe" "$r\bin\TeacherPlay.exe" "$r\TeacherPlay-1.0.0-setup.exe"
+Get-ChildItem "$r\bin\*.exe", "$r\*.exe" | Get-AuthenticodeSignature | Format-Table Status, @{n='Plik';e={Split-Path $_.Path -Leaf}}, @{n='Wystawca';e={$_.SignerCertificate.Subject}}, TimeStamperCertificate -AutoSize
+```
+Widać: dla każdego pliku `Hash of file (sha256)`, `The signature is timestamped: …`, `Successfully verified: …`, na końcu `Number of errors: 0`; w tabeli 3 × `Valid`, ten sam wystawca, niepusty `TimeStamperCertificate`. Podpis `unins000.exe` sprawdzisz po instalacji (krok d).
+
+### (c) Publikacja 1.0.0
+```powershell
+.\scripts\publish.ps1 -Version 1.0.0 -NotesFile docs\release-notes\1.0.0.md -DryRun
+.\scripts\publish.ps1 -Version 1.0.0 -NotesFile docs\release-notes\1.0.0.md
+```
+Próba musi skończyć się `PRÓBA: wszystkie kontrole przeszły.` (`obecne latest: brak wydań; publikacja z --latest`). Publikacja: `Szkic wydania v1.0.0`, upload 3 plików, `pliki na GitHub zgodne`, `GOTOWE: opublikowano v1.0.0 - https://github.com/Kolachow/TeacherPlay/releases/tag/v1.0.0`. Sprawdzenie:
+```powershell
+gh release view v1.0.0 --repo Kolachow/TeacherPlay
+gh api repos/Kolachow/TeacherPlay/releases/latest --jq '.tag_name, .draft, .prerelease, (.assets[].name)'
+git fetch --tags
+```
+Widać: `v1.0.0`, `false`, `false`, `TeacherPlay-1.0.0-setup.exe`, `teacherplay-app-1.0.0.zip`, `SHA256SUMS`. Na stronie wydania etykieta „Latest”, notatki w 6 językach.
+
+### (d) Instalacja 1.0.0 na tym komputerze (z Eksploratora)
+**Nie uruchamiaj instalatora ani programu z sesji Claude Code** – programy uruchomione stamtąd mają `%APPDATA%` przekierowany do magazynu aplikacji Claude (wirtualizacja MSIX, odkryte 10.12.2026), więc dane trafiłyby w inne miejsce niż przy zwykłym starcie.
+1. W Eksploratorze otwórz `D:\DevCache\release\1.0.0\` i kliknij dwukrotnie `TeacherPlay-1.0.0-setup.exe` (albo pobierz go ze strony wydania).
+2. Jeśli pojawi się SmartScreen („System Windows ochronił ten komputer” – nowy certyfikat nie ma jeszcze reputacji): „Więcej informacji” → wydawca z Twojego certyfikatu → „Uruchom mimo to”. Okno UAC (przy „dla wszystkich”) pokazuje zweryfikowanego wydawcę.
+3. Język → **Tylko dla mnie** (zalecane do testu) → skrót na pulpicie zaznaczony → Zainstaluj → „Uruchom TeacherPlay”.
+4. Widać: skrót TeacherPlay na pulpicie, program po polsku. Sprawdź podpisy zainstalowanych plików:
+```powershell
+$i = "$env:LOCALAPPDATA\Programs\TeacherPlay"
+Get-ChildItem "$i\TeacherPlay.exe", "$i\unins000.exe", "$i\versions\1.0.0\teacherplay-app.exe" | Get-AuthenticodeSignature | Format-Table Status, Path -AutoSize
+Get-Content "$i\current.json"
+```
+Widać: 3 × `Valid`; `current.json` z `"active":"1.0.0"`.
+5. Przygotuj stan do porównania: dodaj 2–3 nagrania, zmień długość pauzy, dodaj znacznik, utwórz playlistę, wybierz inny układ i motyw, przewiń do konkretnego miejsca. Przesuń skrót w charakterystyczne miejsce pulpitu i zrób zrzut ekranu pulpitu oraz okna. Zamknij program.
+
+### (e) Wydanie 1.0.1 (ten sam kod, wyższa wersja)
+TeacherPlay 1.0.0 musi być już zainstalowany (krok d).
+```powershell
+git pull
+.\scripts\bump-version.ps1 -Version 1.0.1
+git add Cargo.toml Cargo.lock
+git commit -m "chore(release): 1.0.1"
+git push
+.\scripts\build-release.ps1 -Version 1.0.1
+.\scripts\sign.ps1 -Version 1.0.1
+.\scripts\publish.ps1 -Version 1.0.1 -NotesFile docs\release-notes\1.0.1.md -DryRun
+.\scripts\publish.ps1 -Version 1.0.1 -NotesFile docs\release-notes\1.0.1.md
+gh api repos/Kolachow/TeacherPlay/releases/latest --jq .tag_name
+```
+Widać: `bump-version` – `OK: 1.0.0 -> 1.0.1`, `OK: Cargo.lock: 7 pakietów workspace`, `GOTOWE`; `sign.ps1` bez ostrzeżenia o pierwszym podpisaniu, za to `OK: Subject DN taki sam jak w poprzednim wydaniu`; próba publikacji: `obecne latest: v1.0.0; publikacja z --latest`; na końcu `v1.0.1`. `release-signing.json` się nie zmienia (ten sam certyfikat).
+
+### (f) Test z §12: aktualizacja 1.0.0 → 1.0.1 i powrót
+1. Uruchom TeacherPlay **skrótem z pulpitu**. W tle program sprawdza GitHub i pobiera 1.0.1 (lekcja nie jest przerywana). Widać baner u góry: „Wersja 1.0.1 jest gotowa. Zacznie działać po ponownym uruchomieniu programu.” z przyciskiem **Uruchom ponownie teraz**.
+2. Kliknij **Uruchom ponownie teraz**. Program zamyka się i startuje jako 1.0.1. Widać baner „TeacherPlay został zaktualizowany do wersji 1.0.1.” z **Wróć do poprzedniej wersji** i ×. Ustawienia → Aktualizacje: wersja 1.0.1.
+3. Porównaj ze zrzutami z kroku d: te same nagrania, pauzy, znaczniki, playlisty, układ, motyw i miejsce odtwarzania; skrót w tym samym miejscu pulpitu, nie ma drugiego skrótu. Sprawdź:
+```powershell
+$i = "$env:LOCALAPPDATA\Programs\TeacherPlay"
+Get-Content "$i\current.json"                    # "active":"1.0.1", "previous":"1.0.0"
+Get-ChildItem "$i\versions"                      # 1.0.0 i 1.0.1
+Get-AuthenticodeSignature "$i\versions\1.0.1\teacherplay-app.exe" | Format-List Status, SignerCertificate
+Get-ChildItem "$env:APPDATA\TeacherPlay\snapshots"   # kopia bazy 1.0.0 sprzed aktualizacji
+```
+4. Kliknij **Wróć do poprzedniej wersji** → okno potwierdzenia → **Wróć i uruchom ponownie**. Program startuje jako 1.0.0 (Ustawienia → Aktualizacje: 1.0.0, „Instaluj aktualizacje automatycznie” odznaczone). Dane bez zmian (ten sam schemat bazy, więc baza nie jest przywracana – zmiany zrobione w 1.0.1 zostają).
+5. U góry mały tekst „Dostępna jest nowa wersja 1.0.1.” z **Zainstaluj** i ×. Kliknij ×, zamknij program, uruchom ponownie ze skrótu – tekst wraca przy każdym starcie, a 1.0.1 nie instaluje się sama (`current.json`: `"active":"1.0.0"`, `"pinned":true`).
+6. Opcjonalnie: **Zainstaluj** → wraca 1.0.1 (bez ponownego pobierania), `pinned` zdjęte.
+Zapisz wynik (OK / co odbiega) i przekaż koordynatorowi.
+
+### (g) Gdy coś pójdzie nie tak
+- **`sign.ps1` przerwany:** pliki niepodpisane do końca są w poprzednim stanie; zaloguj się ponownie w SimplySign i uruchom skrypt jeszcze raz. Przy błędzie znacznika czasu poczekaj kilka minut (`http://time.certum.pl`).
+- **`publish.ps1` przerwany po utworzeniu szkicu:** szkic jest niewidoczny dla programu. Dokończ albo usuń i uruchom publikację ponownie:
+```powershell
+gh release view v1.0.0 --repo Kolachow/TeacherPlay --web
+gh release delete v1.0.0 --repo Kolachow/TeacherPlay --yes
+```
+- **Opublikowane wydanie jest złe** (np. zły plik, zła notatka): notatkę poprawisz bez usuwania: `gh release edit v1.0.0 --repo Kolachow/TeacherPlay --notes-file docs\release-notes\1.0.0.md`. Wydanie i znacznik usuniesz tak (od razu przestaje być „latest”; programy już zaktualizowane zostają przy swojej wersji):
+```powershell
+gh release delete v1.0.1 --repo Kolachow/TeacherPlay --cleanup-tag --yes
+git tag -d v1.0.1                 # jeśli znacznik był pobrany (git fetch --tags)
+gh api repos/Kolachow/TeacherPlay/releases/latest --jq .tag_name   # poprzednie wydanie albo 404
+```
+  Nie publikuj ponownie **tej samej** wersji z innymi plikami (kopie, które już ją pobrały, mają inną zawartość pod tym samym numerem) – podnieś wersję (`bump-version.ps1 -Version 1.0.2`).
+- **Program nie pobiera aktualizacji:** sprawdź `gh api repos/Kolachow/TeacherPlay/releases/latest --jq '.tag_name, .draft, .prerelease'` (musi być `v1.0.1 false false`), czy „Instaluj aktualizacje automatycznie” jest zaznaczone, i komunikat na banerze; szczegóły w dzienniku `%APPDATA%\TeacherPlay\logs\` i w katalogu instalacji (log launchera).
+- **Nowa wersja nie startuje:** launcher po 2 nieudanych startach sam wraca do 1.0.0 i pokazuje baner o powrocie. Zgłoś to z dziennikami.
+- **Przywrócenie stanu przed testem:** odinstaluj TeacherPlay w „Ustawienia → Aplikacje”; na stronie deinstalacji odznacz oba pola, jeśli chcesz zachować nagrania i ustawienia.
