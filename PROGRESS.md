@@ -68,9 +68,16 @@
     - Przegląd zmian 1.1 (`reviewer`, 10.12.2026, `133d504..509e285` bez wyglądu): 0 krytycznych, 2 ważne (W1 usunięcie nagrania z biblioteki bez sprawdzenia linii/list, W2 import `.tpplaylist` – nagrania części bez sondy treści), 4 drobne; testy tp-store/tp-core/tp-audio/tp-update/tp-launcher: 434 ok – `docs\review-faza9.md`
     - Poprawki D1, D2 z przeglądu w danych (`rust-dev`, 10.12.2026): import linii i list wsadowo w czasie liniowym (40 list × 1000 części: 0,75 s w debug), eksport zwartym JSON z kontrolą limitów importu (`playlist.json` do 64 MiB), granica zakresów `tp_core::MAX_SOURCE_FRAMES` (24 h przy 384 kHz) i przycinanie do znanej długości nagrania w imporcie, API i planie; testy `tp-store --test detail_limits`, `tp-core detail`, `tp-store exchange` – `docs\review-faza9.md`
     - Poprawki W1, W2, D3, D4 z przeglądu i domknięcia (`rust-dev`, 10.12.2026): „Usuń z biblioteki” uprzedza o linii szczegółowej i zapisanych listach („Usuń mimo to”), import `.tpplaylist` sonduje i sprząta wszystkie nagrania z paczki, nieotwieralne nagranie nie blokuje linii (pomijane, oznaczone, jeden komunikat), widma linii odświeżane (`detail::recordings`), czytelny komunikat „eksport/import za duży”, suma długości sekwencji bez przepełnienia (`tp-audio`), etykiety wszystkich pauz na widmie (wąska pauza też ma pigułkę, pigułka obejmuje „×”); 8 nowych kluczy Fluent w 6 językach; pełne `fmt`, `clippy -D warnings`, `cargo test --workspace` (652 testy ok), `cargo deny check` – ok – `docs\review-faza9.md`
+  - [ ] Uwagi autora po teście 1.1 w oknie (10.12.2026, PLAN.md §13 „Uwagi autora po teście 1.1 w oknie”, 11 punktów)
+    - [ ] Runda 1: widmo i wydajność (uwagi 7–11) – `ui-dev`, high
+    - [ ] Ikony przycisków 1.1 – `designer`, medium
+    - [ ] Opisy części – dane – `rust-dev`, medium
+    - [ ] Runda 2: panele, Ustawienia, przerwy, opisy w UI (uwagi 1–6) – `ui-dev`, medium
+    - [ ] Tłumaczenia nowych tekstów – `translator`, medium; pełne testy
   - [ ] Wydanie 1.1.0 i test aktualizacji
 
 ## Decyzje autora (10.12.2026)
+- Uwagi po teście 1.1 w oknie (10.12.2026): 11 punktów w PLAN.md §13. Przeciąganie po „Wykryj części”: każda wykryta część osobno, a wykryta część złożona z kilku mniejszych przechodzi jako cała grupa (decyzja autora).
 - Wersja 1.1 (Faza 9, PLAN.md §13): autor w „O programie” – **Mariusz Kolasiński**; przewijanie klikiem na **linijce czasu** (klik w widmo zaznacza część); linia szczegółowa przyjmuje części **z różnych nagrań**, zapis z playlistą i cofanie Ctrl+Z; nowy wygląd – **najpierw 3 makiety** w Canva do wyboru.
 - Okno konsoli przy starcie (błąd 1.0.0/1.0.1: `teacherplay-app.exe` z podsystemem konsoli): poprawka **tylko w wersji 1.1**, bez osobnego wydania 1.0.2 (decyzja autora 10.12.2026).
 - Wygląd 1.1: makieta **A „Fluent Jasny”**. Nowa funkcja: trzecia lista **„Zapisane fragmenty”** w górnym rzędzie (między „Wczytane pliki” a „Playlisty”) – przycisk zapisuje linię szczegółową jako nazwaną listę, nazwę można zmienić, dwuklik wczytuje listę do linii szczegółowej, listy należą do playlisty (PLAN.md §13; decyzja autora 10.12.2026).
