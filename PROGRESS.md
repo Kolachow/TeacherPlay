@@ -46,14 +46,14 @@
   - [x] Tłumaczenia nowych komunikatów Fazy 7 (ES/IT/FR/DE) – 21 kluczy `.ftl` × 4 (`err-file-dialog`, `*-admin`, `err-files-skipped`, `err-import-*`, `pnl-queued`, `set-controls`, `set-jump*`, `set-remote*`; pozostałe wartości = EN to nazwy własne/słowa wspólne), `.isl`: `StateDirUnsafe`, `FloorDowngrade` × 4; README × 6: klawisze pilota i czas przewijania (Ustawienia → Sterowanie), wstrzymanie aktualizacji przez administratora, licencje (GPL, CC BY-SA 4.0, `THIRD-PARTY-NOTICES.txt`); krótsze etykiety DE/FR (np. „Presenter-Tasten”, „Nouvelle touche”, „Réinitialiser”)
   - [x] Układ przy skalowaniu 100–200% i długich tekstach DE/FR (nakładanie w panelu playlist), komunikaty błędów bez tekstu technicznego – notatka „Notatki Fazy 7 – układ przy skalowaniu”
   - [x] Próg wersji z jedną dozwoloną poprzednią wersją (decyzja autora 10.12.2026) – notatka „Notatki Fazy 7 – poprawki z przeglądu…”, punkt „Próg z jedną poprzednią wersją”
-- [ ] Faza 8 – Wydanie 1.0
+- [x] Faza 8 – Wydanie 1.0 (zakończona 10.12.2026: v1.0.0 i v1.0.1 opublikowane i podpisane, test §12 zaliczony przez autora)
   - [x] Wersja 1.0.0 w repozytorium, sprawdzenia (fmt, clippy, test, deny, licencje) – notatka „Notatki Fazy 8”
   - [x] Build próbny 1.0.0, `sign.ps1 -DryRun`, `publish.ps1 -DryRun`; notatki wydania 1.0.0 i 1.0.1 (6 języków); `scripts\bump-version.ps1` dla 1.0.1; instrukcja dla autora – „Faza 8 – instrukcja dla autora”
   - [x] Build po commicie (dcc109f), podpis 1.0.0 – koordynator na polecenie autora, SimplySign zalogowany przez autora (10.12.2026); program, launcher, deinstalator i instalator podpisane, znaczniki czasu Certum
   - [x] Publikacja v1.0.0 na GitHub – koordynator na polecenie autora (10.12.2026, `publish.ps1`, znacznik na 377a121); wydanie „latest”, nie szkic i nie pre-release; pobrane pliki zgodne z `SHA256SUMS`, podpis pobranego instalatora ważny. Uwaga: dwie pierwsze próby `publish.ps1` przerwały chwilowe błędy API GitHub (HTTP 503, `gh auth status` raz OK, raz nie) – skrypt zatrzymał się przed utworzeniem czegokolwiek; ponowienie przeszło
   - [x] Instalacja 1.0.0 z Eksploratora (autor, 10.12.2026)
   - [x] Build (133d504), podpis i publikacja 1.0.1 – koordynator na polecenie autora (10.12.2026); `Subject DN taki sam jak w poprzednim wydaniu`; v1.0.1 = „latest”, pliki zgodne z `SHA256SUMS`
-  - [ ] Test §12: aktualizacja 1.0.0 → 1.0.1, dane i skrót bez zmian, „Wróć…” do 1.0.0, tekst o nowej wersji przy starcie (autor)
+  - [x] Test §12: aktualizacja 1.0.0 → 1.0.1, dane i skrót bez zmian, „Wróć…” do 1.0.0, tekst o nowej wersji przy starcie – autor: OK (10.12.2026). Odczyt koordynatora po teście: `current.json` active 1.0.0, previous 1.0.1, pinned true, 4 starty potwierdzone, brak nieudanych; `versions\` 1.0.0 i 1.0.1 – oba `teacherplay-app.exe` z ważnym podpisem; kopia bazy `snapshots\1.0.0`; jeden skrót na pulpicie
 
 ## Decyzje autora (10.12.2026)
 - Instalacja „dla wszystkich”, ochrona przed podrzuconym DLL: **statyczny CRT** (`+crt-static`), `/DEPENDENTLOADFLAG:0x800` i podpięcie `harden_dll_search()` w tp-app (po sprawdzeniu GPU/OpenGL). Katalog `versions\` w ProgramData zostaje zapisywalny dla użytkowników, zgodnie z planem.
