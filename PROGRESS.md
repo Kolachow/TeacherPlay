@@ -76,6 +76,7 @@
     - [x] Renderer wgpu (DirectX 12) – próba z pomiarem (uwaga 8, decyzja autora) – `ui-dev`, high, 10.12.2026; wynik: wgpu (DX12, FXC) z zapasem glow, zmiana PLAN §3.1 do akceptacji autora; notatka „Notatki Fazy 9 – próba wgpu”
     - [ ] Tłumaczenia nowych tekstów – `translator`, medium; pełne testy
       - `translator`, 10.12.2026: ES/IT/FR/DE po 12 kluczy (8 nowych z rundy 2, nowy `dl-empty`, 3 × `history-part-note-*`); PL/EN: 3 × `history-part-note-*` małą literą w formie wpisu historii (jak `history-detail-*`); `tp-i18n`, `i18n_keys`, `layout_overlap` – OK
+  - [ ] Uwagi po drugim teście 1.1 (PLAN.md §13 uwagi 13–14): dymek przy usuwaniu z biblioteki, zmiana szerokości panelu „Playlisty” – `ui-dev`, medium
   - [ ] Wydanie 1.1.0 i test aktualizacji
 
 ## Decyzje autora (10.12.2026)

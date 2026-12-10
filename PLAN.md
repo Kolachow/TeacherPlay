@@ -438,6 +438,7 @@ Legenda effort: **low** mechaniczne (szkielety, konfiguracja, tłumaczenia wedł
 | | Uwagi autora po teście 1.1: panele, Ustawienia, przerwy, opisy w UI (§13 uwagi 1–6) | `ui-dev` | Opus 5.5 | medium |
 | | Tłumaczenia tekstów z uwag po teście 1.1 | `translator` | Opus 5.5 | medium |
 | | Renderer wgpu (DirectX 12) zamiast glow – próba z pomiarem płynności, rozmiaru i zgodności (uwaga 8) | `ui-dev` | Opus 5.5 | high |
+| | Uwagi po drugim teście 1.1: dymek zamiast komunikatu w widmie, zmiana szerokości paneli (§13 uwagi 13–14) | `ui-dev` | Opus 5.5 | medium |
 | | Wydanie 1.1.0: build, podpis, publikacja, test aktualizacji 1.0.x → 1.1.0 | `release-eng` + autor | Opus 5.5 | medium |
 
 Od 9.12.2026 (decyzja autora) wszystkie zadania wykonuje Opus 5.5; effort według legendy.
@@ -679,3 +680,7 @@ Uwagi autora po teście wersji 1.0. Zmieniają §1 (punkt 5), §5 (obsługa widm
 **Decyzje autora do uwag po teście (10.12.2026)**
 - Uwaga 8: przyczyną przywieszania są blokady sterownika OpenGL (Intel Arc) w rendererze glow biblioteki eframe; obejście (dodatkowe klatki po zmianie rozmiaru) jest wdrożone. Autor zlecił **próbę renderera wgpu (DirectX 12)** z pomiarem płynności, rozmiaru `.exe` i zgodności. Jeśli wypadnie lepiej, §3.1 zmieni się z glow na wgpu; jeśli gorzej, zostaje glow z obejściem.
 - Przerwa po bloku dodanym do linii szczegółowej, gdy pauza tuż za nim nie jest zaznaczona: domyślne **0,6 s** (jak w kodzie). Gdy pauza za blokiem jest zaznaczona, przerwa = jej długość.
+
+**Uwagi autora po drugim teście 1.1 (10.12.2026)**
+13. „Usuń z biblioteki”: informacja, że plik jest użyty na innych playlistach, nie pojawia się w oknie widma. Wyskakuje na chwilę jako tekst na półprzezroczystym tle (dymek) i znika po 5 s, nie blokując innych działań.
+14. Szerokość panelu „Playlisty” można zmieniać przeciągnięciem granicy z panelem „Zapisane fragmenty”, tak samo jak granicę między „Zapisanymi fragmentami” a „Wczytanymi plikami”.
