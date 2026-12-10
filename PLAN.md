@@ -63,7 +63,7 @@ Repozytorium: `github.com/Kolachow/TeacherPlay`, licencja **GPL-3.0-or-later** (
 
 | Obszar | Wybór | Licencja | Uzasadnienie |
 |---|---|---|---|
-| GUI | **egui + eframe** (renderer `glow`, nie `wgpu`) | MIT/Apache-2.0 | Najmniejszy binarny i najmniejsze zużycie RAM, natywne rysowanie własnego widma, łatwe motywy w locie, jeden `.exe`. Slint byłby ładniejszy „z pudełka”, ale jego licencja (GPL/royalty-free/komercyjna) komplikuje sprawę, a rysowanie dużych widm jest tam trudniejsze. |
+| GUI | **egui + eframe** (renderer `wgpu` na DirectX 12 z FXC, zapas `glow`/OpenGL; zmiana z 10.12.2026 po próbie z pomiarem, PLAN §13 uwaga 8) | MIT/Apache-2.0 | Najmniejszy binarny i najmniejsze zużycie RAM, natywne rysowanie własnego widma, łatwe motywy w locie, jeden `.exe`. Slint byłby ładniejszy „z pudełka”, ale jego licencja (GPL/royalty-free/komercyjna) komplikuje sprawę, a rysowanie dużych widm jest tam trudniejsze. |
 | Dekodowanie | **Symphonia 0.6** (MP3, WAV, OGG/Vorbis, FLAC, AAC/M4A) | MPL-2.0 | Czysty Rust, zgodny z GPL-3.0. |
 | Dekodowanie WMA (+ awaryjnie wszystko inne) | **Windows Media Foundation** przez crate `windows` | MIT/Apache-2.0 | Wbudowany w Windows 10/11, zero dodatkowych DLL, brak FFmpeg. |
 | Wyjście audio | **cpal** (WASAPI) | Apache-2.0 | Niskie opóźnienie, standard w Rust. |

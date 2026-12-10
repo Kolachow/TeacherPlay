@@ -38,18 +38,54 @@ fn main() -> eframe::Result<()> {
         tp_launcher::shell::set_process_app_id();
     }
     let initial_file = std::env::args_os().nth(1).map(std::path::PathBuf::from);
+    // Renderer wgpu na DirectX 12 (§13, uwaga 8: glow/WGL przywieszał się przy zmianie
+    // rozmiaru okna na sterowniku Intel Arc). Gdy DirectX 12 nie działa (stara karta,
+    // maszyna wirtualna bez GPU, Piaskownica, pulpit zdalny), drugi raz z glow (OpenGL).
+    // eframe sam tego nie robi; pętla zdarzeń winit jest wspólna dla obu prób
+    // (`run_and_return`), a okno nieudanej próby jest jeszcze niewidoczne i znika z nią.
+    let created = std::rc::Rc::new(std::cell::Cell::new(false));
+    let mut result = run_window(
+        eframe::Renderer::Wgpu,
+        launcher.clone(),
+        initial_file.clone(),
+        &created,
+    );
+    if let Err(e) = &result {
+        if !created.get() {
+            tp_app::fonts::write_log(logs.as_deref(), &[format!("renderer wgpu: {e}; glow")]);
+            result = run_window(eframe::Renderer::Glow, launcher, initial_file, &created);
+        }
+    }
+    if let Err(e) = &result {
+        report_start_error(logs.as_deref(), e);
+    }
+    result
+}
+
+/// Jedno okno programu z podanym rendererem. `created` = program już powstał (błąd po
+/// tym momencie nie jest powodem do drugiej próby z innym rendererem).
+fn run_window(
+    renderer: eframe::Renderer,
+    launcher: Option<std::path::PathBuf>,
+    initial_file: Option<std::path::PathBuf>,
+    created: &std::rc::Rc<std::cell::Cell<bool>>,
+) -> eframe::Result<()> {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("TeacherPlay")
             .with_inner_size([1100.0, 700.0])
             .with_min_inner_size(tp_app::layout_view::MIN_WINDOW)
             .with_icon(app_icon()),
+        renderer,
+        wgpu_options: tp_app::renderer::wgpu_options(),
         ..Default::default()
     };
-    let result = eframe::run_native(
+    let created = created.clone();
+    eframe::run_native(
         "TeacherPlay",
         options,
         Box::new(move |cc| {
+            created.set(true);
             if let Some(launcher) = &launcher {
                 set_window_relaunch(cc, launcher);
             }
@@ -57,11 +93,7 @@ fn main() -> eframe::Result<()> {
             confirm_started();
             Ok(Box::new(app))
         }),
-    );
-    if let Err(e) = &result {
-        report_start_error(logs.as_deref(), e);
-    }
-    result
+    )
 }
 
 /// `logs\` katalogu danych (ten sam wybór co w `TeacherPlayApp::new`).

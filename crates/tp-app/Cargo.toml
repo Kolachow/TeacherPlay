@@ -15,7 +15,12 @@ path = "src/main.rs"
 
 [dependencies]
 # Bez `default_fonts`: program nie zawiera czcionek, Segoe UI z systemu (D8, `fonts.rs`).
-eframe = { version = "0.38", default-features = false, features = ["glow"] }
+# Renderer wgpu na DirectX 12 z zapasem glow (OpenGL), gdy DX12 nie działa (`main.rs`;
+# §13 uwaga 8). `wgpu_no_default_features`: bez Vulkan, GLES, Metal i WebGPU.
+eframe = { version = "0.38", default-features = false, features = ["glow", "wgpu_no_default_features"] }
+# Jedyny backend wgpu: DirectX 12 (ta sama wersja co w egui-wgpu). Bez `static-dxc`:
+# shadery kompiluje FXC z System32 (`renderer.rs`).
+wgpu = { version = "30.0", default-features = false, features = ["std", "dx12", "wgsl"] }
 # Sprawdzenie pliku czcionki systemowej przed przekazaniem do egui (ta sama wersja co w epaint).
 skrifa = { version = "0.49", default-features = false, features = ["std"] }
 tp-audio = { path = "../tp-audio" }
@@ -58,3 +63,11 @@ winresource = { version = "0.1.34", default-features = false }
 # Test powrotu do poprzedniej wersji: baza „starej wersji” zapisana wprost (ta sama wersja co w tp-store).
 rusqlite = { version = "0.43", features = ["bundled"] }
 tempfile = "3.27.0"
+
+[target.'cfg(windows)'.dev-dependencies]
+# Test `dll_hardening` (wgpu): lista bibliotek załadowanych w procesie testu.
+windows-sys = { version = "0.61", features = [
+  "Win32_System_LibraryLoader",
+  "Win32_System_ProcessStatus",
+  "Win32_System_Threading",
+] }

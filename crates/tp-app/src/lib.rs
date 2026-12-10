@@ -17,6 +17,7 @@
 //! - [`initial_language`]: język przy pierwszym uruchomieniu (z instalatora albo systemu),
 //! - [`settings`]: okno „Ustawienia” (Wygląd, język, Aktualizacje, O programie),
 //! - [`about`]: „O programie” – wersja, autor, licencja, odnośniki do plików licencji,
+//! - [`renderer`]: ustawienia renderera wgpu (DirectX 12, FXC, mało pamięci),
 //! - [`update`]: baner aktualizacji, powrót do poprzedniej wersji, tryb „pinned”,
 //! - [`app`]: główne okno.
 
@@ -34,6 +35,7 @@ pub mod layout_view;
 pub mod layouts;
 pub mod panels;
 pub mod playhead;
+pub mod renderer;
 pub mod settings;
 pub mod style;
 pub mod theme;

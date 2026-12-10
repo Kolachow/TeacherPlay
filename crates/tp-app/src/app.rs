@@ -2298,10 +2298,12 @@ impl eframe::App for TeacherPlayApp {
                 self.last_size = size;
                 self.resized_at = Some(now);
             }
-            // W trakcie zmiany rozmiaru okna (maksymalizacja, przeciąganie krawędzi) bez
-            // dodatkowych klatek: każdą nową wielkość i tak rysuje zdarzenie zmiany rozmiaru,
-            // a kolejne klatki w tym czasie trafiają na blokady sterownika OpenGL (§13, uwaga 8).
-            if self.resized_at.is_some_and(|t| now - t < RESIZE_CALM) {
+            // Tylko z rendererem zapasowym glow (OpenGL): w trakcie zmiany rozmiaru okna
+            // (maksymalizacja, przeciąganie krawędzi) bez dodatkowych klatek – każdą nową
+            // wielkość i tak rysuje zdarzenie zmiany rozmiaru, a kolejne klatki w tym czasie
+            // trafiają na blokady sterownika OpenGL (§13, uwaga 8). wgpu (DirectX 12) ich nie
+            // ma, więc rysuje co klatkę (próba wgpu, PROGRESS.md).
+            if frame.gl().is_some() && self.resized_at.is_some_and(|t| now - t < RESIZE_CALM) {
                 ctx.request_repaint_after(RESIZE_REPAINT);
             } else {
                 ctx.request_repaint();

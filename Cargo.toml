@@ -16,6 +16,16 @@ strip = true
 # crash-fallback launchera ją widzi); `catch_unwind` w tp-update nic wtedy nie łapie.
 panic = "abort"
 
+# Renderer wgpu (DirectX 12): tłumaczenie shaderów i warstwa walidacji wgpu na rozmiar,
+# nie na szybkość – działają przy starcie i na kilka wywołań na klatkę, a bez tego
+# teacherplay-app.exe przekracza budżet 15 MB (PLAN.md §3.5; próba wgpu, PROGRESS.md).
+[profile.release.package.naga]
+opt-level = "s"
+[profile.release.package.wgpu-core]
+opt-level = "s"
+[profile.release.package.wgpu-hal]
+opt-level = "s"
+
 # Kod C++ Signalsmith Stretch bez optymalizacji jest zbyt wolny do odsłuchu i testów
 # opóźnień w profilu dev.
 [profile.dev.package.ssstretch]
