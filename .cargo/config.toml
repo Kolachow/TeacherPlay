@@ -1,0 +1,15 @@
+# Ustawienia budowania wspólne dla deweloperów i CI.
+[env]
+# MSVC domyślnie zgłasza __cplusplus = 199711L, przez co most C++ crate'a ssstretch
+# (Signalsmith Stretch) definiuje własne std::make_unique i kompilacja kończy się błędem
+# C2668. /Zc:__cplusplus podaje prawdziwy standard (C++14) i niczego więcej nie zmienia.
+CXXFLAGS_x86_64_pc_windows_msvc = "/Zc:__cplusplus"
+
+# Statyczny CRT (decyzja autora 10.12.2026): TeacherPlay.exe i teacherplay-app.exe nie
+# zależą od VCRUNTIME140.dll ani api-ms-win-crt-*, więc mogą być linkowane z
+# /DEPENDENTLOADFLAG:0x800 (importy tylko z System32, build.rs w tp-app i tp-launcher).
+# Crate cc (SQLite, ssstretch) widzi tę cechę i kompiluje kod C/C++ z /MT.
+# Uwaga: zmienna RUSTFLAGS całkowicie zastępuje to ustawienie – build release wtedy
+# przerwie kontrola w build.rs.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]

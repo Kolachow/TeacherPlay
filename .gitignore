@@ -1,22 +1,3 @@
-# Rust / Cargo (Cargo.lock is committed: this is an application)
-/target/
-**/*.rs.bk
-
-# Scratch builds, probes and temporary downloads (kept on drive D:, never committed)
-/.tmp/
-
-# Claude Code: local, per-user settings
-/.claude/settings.local.json
-
-# Windows / editors
-Thumbs.db
-desktop.ini
-.vs/
-.vscode/
-.idea/
-*.swp
-
-# Secrets and signing material: never commit
-.env
-*.pfx
-*.p12
+/target
+*.exe
+*.db

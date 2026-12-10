@@ -1,0 +1,22 @@
+[workspace]
+resolver = "2"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-or-later"
+rust-version = "1.89"
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true
+# PLAN.md §3.5. Panika kończy proces od razu (kod wyjścia 0xC0000409 ≠ 0, więc
+# crash-fallback launchera ją widzi); `catch_unwind` w tp-update nic wtedy nie łapie.
+panic = "abort"
+
+# Kod C++ Signalsmith Stretch bez optymalizacji jest zbyt wolny do odsłuchu i testów
+# opóźnień w profilu dev.
+[profile.dev.package.ssstretch]
+opt-level = 3

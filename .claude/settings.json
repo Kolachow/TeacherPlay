@@ -1,0 +1,9 @@
+{
+  "env": {
+    "TEMP": "D:\\DevCache\\temp",
+    "TMP": "D:\\DevCache\\temp",
+    "CARGO_HOME": "D:\\AI\\Rust\\cargo",
+    "RUSTUP_HOME": "D:\\AI\\Rust\\rustup",
+    "CARGO_TARGET_DIR": "D:\\DevCache\\cargo-target"
+  }
+}
