@@ -423,6 +423,7 @@ Legenda effort: **low** mechaniczne (szkielety, konfiguracja, tłumaczenia wedł
 | **8. Wydanie 1.0** | Build, podpis (Mariusz), publikacja, test aktualizacji 1.0 → 1.0.1 → rollback | autor + `release-eng` | Opus 5.5 | medium |
 | **9. Wersja 1.1** (§13) | Makiety 3 stylów okna w Canva, wybór autora | `designer` | Opus 5.5 | medium |
 | | Ustawienia: „O programie” (autor, licencja, wersja, GitHub) i „Sprawdź aktualizacje teraz” | `ui-dev` | Opus 5.5 | medium |
+| | Program bez okna konsoli: `teacherplay-app.exe` jako aplikacja okienkowa (GUI), launcher bez konsoli, kontrola podsystemu PE w `build-release.ps1` (błąd znaleziony 10.12.2026) | `release-eng` | Opus 5.5 | medium |
 | | Odtwarzanie zakresu (do końca części) i sekwencji zakresów z różnych nagrań w silniku | `audio-expert` | Opus 5.5 | xhigh |
 | | Model danych linii szczegółowej (sekwencja części z różnych nagrań, migracja, komendy cofania) | `rust-dev` | Opus 5.5 | high |
 | | Interakcje: klik = zaznaczenie części, linijka czasu = przewijanie, dwuklik = odtworzenie części; linia szczegółowa z przeciąganiem, kolejnością i PLAY od początku lub znacznika | `ui-dev` | Opus 5.5 | high |
@@ -614,6 +615,10 @@ Uwagi autora po teście wersji 1.0. Zmieniają §1 (punkt 5), §5 (obsługa widm
 
 **Widmo i części nagrania**
 - **Pojedynczy klik** na części z dźwiękiem zaznacza całą część (wyróżnienie, bez przewijania).
+- **Zaznaczanie wielu elementów** (decyzja autora 10.12.2026): zaznaczać można **części i pauzy**. **Ctrl+klik** dodaje lub usuwa z zaznaczenia pojedynczą część albo pauzę (tak odznacza się zbędne części i pauzy); **Shift+klik** zaznacza zakres od ostatnio klikniętego elementu do klikniętego (włącznie, części i pauzy pomiędzy). Zwykły klik bez klawiszy zostawia zaznaczony tylko kliknięty element (klik na liczbie długości pauzy nadal ją edytuje).
+- **Dwie właściwości zaznaczenia** (obie obowiązują):
+  1. **Dodanie do linii szczegółowej:** zaznaczone części można razem dodać do linii szczegółowej (przeciągnięcie lub menu kontekstowe), w kolejności z nagrania, jako jeden krok Ctrl+Z. Przerwa po części = długość zaznaczonej pauzy za nią, a 0, gdy ta pauza jest odznaczona (propozycja koordynatora).
+  2. **Odtwarzanie tylko zaznaczenia:** gdy na widmie jest zaznaczenie, PLAY odtwarza **tylko zaznaczone części i pauzy** w kolejności z nagrania; odznaczona pauza między częściami jest pomijana (następna część zaczyna się od razu, bez trzasku); zatrzymanie dokładnie na końcu ostatniego zaznaczonego elementu. Zaznaczenie usuwa Esc albo klik na linijce czasu (przewinięcie) – wtedy PLAY znów gra całe nagranie. Zaznaczenie jest częścią stanu widoku (wraca po restarcie).
 - **Przewijanie** w dowolne miejsce: klik na **linijce czasu** nad widmem.
 - **Dwuklik** na części odtwarza tylko tę część i zatrzymuje się na pauzie po niej (dokładnie na końcu części, przy każdym tempie 0,25–2,0×). Linię szczegółową otwiera się teraz przeciągnięciem części albo z menu kontekstowego („Dodaj do linii szczegółowej”).
 
@@ -622,13 +627,24 @@ Uwagi autora po teście wersji 1.0. Zmieniają §1 (punkt 5), §5 (obsługa widm
 - Gdy linia szczegółowa jest aktywna (fokus), **PLAY** odtwarza jej części po kolei od początku linii albo od znacznika ustawionego myszką na linii.
 - Układ linii zapisuje się z playlistą, wraca po restarcie i każda zmiana cofa się Ctrl+Z.
 
+**Zapisane fragmenty (decyzja autora 10.12.2026)**
+- W górnym rzędzie trzecia lista **„Zapisane fragmenty”** między „Wczytane pliki” a „Playlisty”.
+- Osobny przycisk zapisuje bieżącą zawartość linii szczegółowej jako **nazwaną listę fragmentów** (kopia: późniejsze zmiany w linii jej nie zmieniają). Nazwę można zmienić; w menu kontekstowym także „Zastąp bieżącymi fragmentami”, usuwanie i zmiana kolejności.
+- **Dwuklik na nazwie** wczytuje zapisane fragmenty do linii szczegółowej na dole (zastępuje jej zawartość; cofa Ctrl+Z).
+- Zapisane listy **należą do playlisty**: wczytanie playlisty z panelu po prawej wczytuje jej zapisane listy do panelu „Zapisane fragmenty”. Są w eksporcie i imporcie `.tpplaylist`.
+- Każda zmiana (zapis, nazwa, usunięcie, zastąpienie, kolejność, wczytanie) to jeden krok Ctrl+Z.
+
 **Wygląd**
 - Nowoczesny, atrakcyjny wygląd, który sprawia wrażenie grafiki w wysokiej rozdzielczości: ikony rysowane z SVG w rozdzielczości ekranu (ostre przy 100–200%), wygładzone widmo, spójne zaokrąglenia, odstępy i typografia.
 - Najpierw `designer` przygotowuje w Canva **3 makiety całego okna** w różnych stylach; autor wybiera jedną, dopiero potem `ui-dev` wdraża. Motywy kolorów, tryb jasny/ciemny i 3 układy zostają.
+- **Wybrana makieta: A „Fluent Jasny”** (`design\proposals\v1.1\mockup-A.png`, specyfikacja w `README.md` tamże; decyzja autora 10.12.2026), z trzecią listą „Zapisane fragmenty” w górnym rzędzie.
 
 **Kryteria akceptacji 1.1**
 - Dwuklik zatrzymuje odtwarzanie na końcu części (bez słyszalnego fragmentu następnej) przy tempie 0,25×, 1,0× i 2,0×.
 - Linia szczegółowa z częściami z 2 różnych nagrań gra je po kolei bez przerwy dłuższej niż ustawiona pauza; PLAY od znacznika zaczyna od znacznika.
 - Zmiany w linii szczegółowej cofa Ctrl+Z i przywraca restart programu.
+- Ctrl+klik i Shift+klik zaznaczają wiele części; dodanie zaznaczenia do linii szczegółowej wstawia wszystkie części w kolejności z nagrania, a jedno Ctrl+Z je usuwa.
+- Przy zaznaczeniu części i pauz (Shift+klik, potem Ctrl+klik odznacza wybrane) PLAY gra tylko zaznaczone elementy: odznaczona pauza między częściami nie jest słyszalna, nie ma próbek z niezaznaczonych części ani trzasków na przeskokach, a odtwarzanie kończy się na końcu ostatniego zaznaczonego elementu; Esc przywraca odtwarzanie całego nagrania.
+- Zapisana lista fragmentów wraca po restarcie, dwuklik wczytuje ją do linii szczegółowej, a wczytanie innej playlisty pokazuje jej własne zapisane listy; eksport i import `.tpplaylist` je zachowują.
 - Ikony i widmo bez rozmycia przy skalowaniu 100%, 150% i 200%.
 - Aktualizacja 1.0.x → 1.1.0 zachowuje dane (migracja bazy z kopią przed migracją, rollback do 1.0.x przywraca kopię bazy zgodnie z §4.3).
