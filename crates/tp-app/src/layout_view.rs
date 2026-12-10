@@ -419,7 +419,20 @@ pub fn panel_header(
         });
     });
     ui.add_space(2.0);
+    let bottom = ui.cursor().top();
+    ui.ctx()
+        .data_mut(|d| d.insert_temp(header_bottom_id(), bottom));
     clicked
+}
+
+fn header_bottom_id() -> Id {
+    Id::unique("tp-panel-header-bottom")
+}
+
+/// Dół nagłówka ostatnio narysowanego panelu ([`panel_header`]) w tej klatce – czytany
+/// zaraz po narysowaniu panelu (położenie dymków pod nagłówkiem, uwaga 17).
+pub fn last_header_bottom(ctx: &egui::Context) -> Option<f32> {
+    ctx.data(|d| d.get_temp(header_bottom_id()))
 }
 
 /// Nagłówek układu „Lekcja”: [☰ playlista ▼] · nazwa pliku · czas · komunikat · Ustawienia.

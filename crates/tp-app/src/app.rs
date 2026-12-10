@@ -50,7 +50,7 @@ use crate::panels::{
 };
 use crate::settings::{ControlSettings, JumpBase, SettingsEvent, SettingsWindow};
 use crate::theme::{Accent, Mode, Theme};
-use crate::toast::{ToastKind, Toasts};
+use crate::toast::{ToastKind, ToastPlace, Toasts};
 use crate::update::{BannerEvent, StateChangeError, UpdateUi};
 use crate::waveform::view::TimeView;
 use crate::waveform::{edit, Selection, WaveformData, WaveformEvent, WaveformState};
@@ -261,10 +261,10 @@ pub struct TeacherPlayApp {
     update: UpdateUi,
     /// Uchwyt okna programu (HWND) – właściciel okien plików, żeby były modalne.
     owner_hwnd: file_dialog::Owner,
-    /// Dymek z krótkim komunikatem (uwaga 13) i obszar widma z ostatniej klatki, nad którym
-    /// się pokazuje.
+    /// Dymki z krótkimi komunikatami (uwagi 13 i 15) i ich miejsce z ostatniej klatki –
+    /// na wysokości listy „Wczytane pliki” (uwaga 17).
     toasts: Toasts,
-    toast_area: Option<egui::Rect>,
+    toast_place: Option<ToastPlace>,
     /// Zapamiętany rozmiar i położenie okna już zastosowane (pierwsza klatka).
     window_restored: bool,
     /// Pliki upuszczone albo wybrane w trakcie innego zadania (P3-D3).
@@ -395,7 +395,7 @@ impl TeacherPlayApp {
             update,
             owner_hwnd: None,
             toasts: Toasts::default(),
-            toast_area: None,
+            toast_place: None,
             window_restored: false,
             queue: PathQueue::default(),
             playhead: crate::playhead::Playhead::new(),
@@ -1984,18 +1984,20 @@ impl TeacherPlayApp {
         }
     }
 
-    /// Zamyka okno i uruchamia program ponownie przez launcher (`on_exit`).
-    /// Dymek nad dolną częścią widma (bez widma – okna); następna klatka tylko na start
-    /// zanikania i w jego trakcie.
+    /// Dymki na wysokości listy „Wczytane pliki” (bez układu – u dołu okna); następna
+    /// klatka tylko na start zanikania i w jego trakcie.
     fn paint_toast(&mut self, ctx: &egui::Context) {
         let now = Instant::now();
-        let area = self.toast_area.unwrap_or_else(|| ctx.content_rect());
-        self.toasts.paint(ctx, area, now);
+        let place = self
+            .toast_place
+            .unwrap_or_else(|| ToastPlace::window(ctx.content_rect()));
+        self.toasts.paint(ctx, place, now);
         if let Some(after) = self.toasts.next_repaint(now) {
             ctx.request_repaint_after(after);
         }
     }
 
+    /// Zamyka okno i uruchamia program ponownie przez launcher (`on_exit`).
     fn restart(&mut self, ctx: &egui::Context) {
         if self.update.prepare_restart() {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);

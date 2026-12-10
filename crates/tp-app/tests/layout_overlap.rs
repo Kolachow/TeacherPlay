@@ -20,6 +20,7 @@ use tp_app::panels::{
 };
 use tp_app::settings::{ControlSettings, JumpBase, SettingsWindow};
 use tp_app::theme::Theme;
+use tp_app::toast::{ToastKind, ToastPlace, Toasts, MAX_VISIBLE};
 use tp_app::update::{Banner, CheckStatus, UpdateSettings};
 use tp_core::{DetailItemId, FrameRange, StartMarker};
 use tp_i18n::{I18n, Language};
@@ -393,9 +394,25 @@ fn draw_layout(
                     i18n,
                 }
                 .show(ui);
+                let width = layout_view::panel_size(kind, Region::SideTabs).1.unwrap();
+                let window = ui.ctx().content_rect();
+                let header = ui.min_rect();
+                PLACES.with(|p| {
+                    p.borrow_mut().push((
+                        region,
+                        header.bottom(),
+                        ToastPlace::lesson(header, width, window),
+                    ))
+                });
             }
             Region::Files => {
                 files.show(ui);
+                let card = ui.max_rect();
+                let header = layout_view::last_header_bottom(ui.ctx()).unwrap();
+                PLACES.with(|p| {
+                    p.borrow_mut()
+                        .push((region, header, ToastPlace::files_card(card, header)))
+                });
             }
             Region::Playlists => {
                 playlists.show(ui);
@@ -407,6 +424,12 @@ fn draw_layout(
                 } else {
                     playlists.show(ui);
                 }
+                let panel = ui.max_rect();
+                let header = layout_view::last_header_bottom(ui.ctx()).unwrap();
+                PLACES.with(|p| {
+                    p.borrow_mut()
+                        .push((region, header, ToastPlace::side_panel(panel, header)))
+                });
             }
             Region::DetailLists => {
                 lists.show(ui);
@@ -453,6 +476,13 @@ fn draw_layout(
 thread_local! {
     /// Wnętrza kart obszarów z ostatniej klatki – do szukania granic paneli.
     static RECTS: std::cell::RefCell<Vec<(Region, Rect)>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+thread_local! {
+    /// Miejsca dymków z ostatniej klatki jak w programie (`app::views`): obszar, dół
+    /// nagłówka nad nim i miejsce (ostatnie wygrywa – szuflada po nagłówku „Lekcji”).
+    static PLACES: std::cell::RefCell<Vec<(Region, f32, ToastPlace)>> =
         const { std::cell::RefCell::new(Vec::new()) };
 }
 
@@ -987,4 +1017,132 @@ fn sprawdzenie_wykrywa_nakladanie() {
         );
     });
     assert!(!check_shapes(&shapes, screen_rect(screen)).is_empty());
+}
+
+/// Uwaga 17: jeden dymek i stos 3 dymków (z długim tekstem i błędem) w 6 językach,
+/// 3 układach, przy 1300×850 px i 100/150/200% oraz w najmniejszym oknie. W „Klasycznym”
+/// dymek leży w karcie „Wczytane pliki” (u dołu, pod nagłówkiem) i nie nachodzi na
+/// „+ Dodaj”; stos, który nie mieści się w karcie, schodzi od nagłówka w dół. W każdym
+/// układzie pod nagłówkiem (górny rząd okna) i w całości w oknie.
+#[test]
+fn dymki_na_wysokosci_wczytanych_plikow() {
+    let d = data();
+    let mut failures = Vec::new();
+    for lang in Language::ALL {
+        for kind in LayoutKind::ALL {
+            for drawer in [false, true] {
+                if drawer && kind != LayoutKind::Lesson {
+                    continue;
+                }
+                for ((name, screen), count) in screens()
+                    .into_iter()
+                    .flat_map(|s| [(s.clone(), 1), (s, MAX_VISIBLE)])
+                {
+                    let (ctx, i18n) = context(lang);
+                    let mut toasts = Toasts::default();
+                    let now = std::time::Instant::now();
+                    toasts.show(i18n.tr("pnl-queued"), ToastKind::Info, now);
+                    if count > 1 {
+                        toasts.show(
+                            "Nagranie „lekcja 1 – dialog w sklepie.mp3” jest użyte w playlistach: \
+                         Klasa 1, Klasa 2, Klasa 3",
+                            ToastKind::Info,
+                            now,
+                        );
+                        toasts.show(i18n.tr("err-files-skipped"), ToastKind::Error, now);
+                    }
+                    let mut rects = Vec::new();
+                    let mut places = Vec::new();
+                    let shapes = render(&ctx, screen, |ui| {
+                        PLACES.with(|p| p.borrow_mut().clear());
+                        draw_layout(ui, kind, drawer, false, &d, &i18n);
+                        places = PLACES.with(|p| p.borrow().clone());
+                        let place = places.last().expect("miejsce dymków").2;
+                        rects = toasts.paint(ui.ctx(), place, now);
+                    });
+                    let case = format!("{lang:?} {kind:?} szuflada={drawer} {name} dymki={count}");
+                    let (region, header, place) = *places.last().unwrap();
+                    let expected = match kind {
+                        LayoutKind::Classic => Region::Files,
+                        LayoutKind::Studio => Region::SideTabs,
+                        LayoutKind::Lesson if drawer => Region::SideTabs,
+                        LayoutKind::Lesson => Region::LessonHeader,
+                    };
+                    if region != expected {
+                        failures.push(format!("{case}: miejsce z {region:?}"));
+                    }
+                    if rects.len() != count {
+                        failures.push(format!("{case}: {} dymków", rects.len()));
+                    }
+                    let window = screen_rect(screen);
+                    // „+ Dodaj”: tło przycisku z napisem (albo sam napis).
+                    let mut texts = Vec::new();
+                    let mut boxes = Vec::new();
+                    for s in &shapes {
+                        flatten(&s.shape, s.clip_rect, &mut texts, &mut boxes);
+                    }
+                    let add = i18n.tr("pnl-add");
+                    let add_rect = texts.iter().find(|t| t.text.trim() == add.trim()).map(|t| {
+                        // Najmniejsze tło wokół napisu (bez tła karty i okna).
+                        boxes
+                            .iter()
+                            .filter(|b| b.expand(0.5).contains_rect(t.rect))
+                            .min_by(|a, b| a.area().total_cmp(&b.area()))
+                            .copied()
+                            .filter(|b| b.width() < t.rect.width() + 80.0)
+                            .unwrap_or(t.rect)
+                    });
+                    if kind == LayoutKind::Classic && add_rect.is_none() {
+                        failures.push(format!("{case}: brak „+ Dodaj”"));
+                    }
+                    let fits =
+                        rects.last().unwrap().bottom() - rects[0].top() <= place.area.height();
+                    for (i, r) in rects.iter().enumerate() {
+                        if !window.contains_rect(*r) {
+                            failures.push(format!("{case}: dymek {i} poza oknem {r:?}"));
+                        }
+                        if r.top() < header {
+                            failures.push(format!(
+                                "{case}: dymek {i} {r:?} na nagłówku (dół {header})"
+                            ));
+                        }
+                        if let Some(a) = add_rect.filter(|a| a.intersects(*r)) {
+                            failures.push(format!("{case}: dymek {i} {r:?} na „+ Dodaj” {a:?}"));
+                        }
+                        if kind == LayoutKind::Classic
+                            && fits
+                            && !place.area.expand(0.5).contains_rect(*r)
+                        {
+                            failures.push(format!(
+                                "{case}: dymek {i} {r:?} poza kartą plików {:?}",
+                                place.area
+                            ));
+                        }
+                        if let Some(next) = rects.get(i + 1) {
+                            if r.intersects(*next) {
+                                failures.push(format!("{case}: dymki {i} i {} nachodzą", i + 1));
+                            }
+                        }
+                    }
+                    // Przy zwykłym oknie dymek mieści się w karcie plików, u jej dołu.
+                    if kind == LayoutKind::Classic
+                        && count == 1
+                        && name.starts_with("1300x850@100")
+                        && !fits
+                    {
+                        failures.push(format!(
+                            "{case}: dymek nie mieści się w karcie {:?}: {rects:?}",
+                            place.area
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "{} problemów:\n{}",
+        failures.len(),
+        failures.join("\n")
+    );
 }

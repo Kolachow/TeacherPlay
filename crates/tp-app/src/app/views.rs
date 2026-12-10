@@ -16,6 +16,7 @@ use crate::layouts::{self, PlanInput, Region, SideTab};
 use crate::panels::{
     DetailListsEvent, DetailListsPanel, FilesEvent, FilesPanel, PlaylistsEvent, PlaylistsPanel,
 };
+use crate::toast::ToastPlace;
 use crate::update::{banner::lesson_banner, BannerEvent};
 use crate::waveform::{Waveform, WaveformEvent};
 use tp_store::Marker;
@@ -58,7 +59,7 @@ impl TeacherPlayApp {
             drawer_open: self.drawer_open,
             detail_closed: self.detail_closed,
         };
-        self.toast_area = None;
+        self.toast_place = None;
         let mut frame = Frame { status, input };
         crate::layout_view::show_plan(ui, kind, plan_input, |ui, region| {
             self.draw_region(ui, region, &mut frame, ev)
@@ -75,7 +76,13 @@ impl TeacherPlayApp {
         match region {
             Region::Banner => self.draw_banner(ui, ev),
             Region::LessonHeader => self.draw_lesson_header(ui, frame, ev),
-            Region::Files => ev.files = self.files_panel().show(ui),
+            Region::Files => {
+                ev.files = self.files_panel().show(ui);
+                // Dymki (uwaga 17): dolna część karty „Wczytane pliki”, pod „+ Dodaj”.
+                let card = ui.max_rect();
+                let header = layout_view::last_header_bottom(ui.ctx()).unwrap_or(card.top());
+                self.toast_place = Some(ToastPlace::files_card(card, header));
+            }
             Region::Playlists => ev.playlists = self.playlists_panel().show(ui),
             Region::SideTabs => self.draw_side_tabs(ui, ev),
             Region::Controls => ev.bar = self.bar(frame.input, frame.status).show(ui),
@@ -89,12 +96,7 @@ impl TeacherPlayApp {
                     .show(ui);
                 }
             }
-            Region::Waveform => {
-                // Obszar dymka (uwaga 13): karta widma – bez przycisków, kliknięcia i tak
-                // przechodzą przez dymek.
-                self.toast_area = Some(ui.max_rect());
-                self.draw_waveform(ui, frame, ev)
-            }
+            Region::Waveform => self.draw_waveform(ui, frame, ev),
             Region::Detail => self.draw_detail(ui, frame, ev),
             Region::DetailBar => self.draw_detail_bar(ui, ev),
             Region::DetailLists => ev.lists = self.lists_panel().show(ui),
@@ -176,6 +178,10 @@ impl TeacherPlayApp {
             SideTab::DetailLists => ev.lists = self.lists_panel().show(ui),
             SideTab::Playlists => ev.playlists = self.playlists_panel().show(ui),
         }
+        // Dymki (uwaga 17): w panelu z listami, od góry pod nagłówkiem zakładki.
+        let panel = ui.max_rect();
+        let header = layout_view::last_header_bottom(ui.ctx()).unwrap_or(panel.top());
+        self.toast_place = Some(ToastPlace::side_panel(panel, header));
     }
 
     /// Nagłówek „Lekcji”: [☰ playlista] · nazwa pliku · pozycja / długość · Ustawienia.
@@ -208,6 +214,13 @@ impl TeacherPlayApp {
         }
         ev.open_settings |= out.open_settings;
         ev.banner.extend(out.banner);
+        // Dymki (uwaga 17) bez szuflady: pod nagłówkiem, po lewej – tam, gdzie otwiera się
+        // szuflada z listą plików (otwarta szuflada zmienia miejsce w `draw_side_tabs`).
+        let width = layout_view::panel_size(self.layout, Region::SideTabs)
+            .1
+            .unwrap_or(0.0);
+        let window = ui.ctx().content_rect();
+        self.toast_place = Some(ToastPlace::lesson(ui.min_rect(), width, window));
     }
 
     /// Nazwa otwartego (albo wczytywanego) pliku – jak w panelu plików.
