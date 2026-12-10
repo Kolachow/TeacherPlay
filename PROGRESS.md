@@ -80,6 +80,7 @@
   - [x] Pozostałe komunikaty jako dymek i przycisk czyszczenia linii szczegółowej (PLAN.md §13 uwagi 15–16) – `ui-dev`, medium, 10.12.2026; notatka „Notatki Fazy 9 – uwagi 15–16”
   - [x] Położenie dymka na wysokości listy „Wczytane pliki” i mniej przezroczyste tło (PLAN.md §13 uwaga 17) – `ui-dev`, medium, 11.12.2026; dymek leży teraz w dolnej części karty „Wczytane pliki” pod „+ Dodaj” (Studio i szuflada „Lekcji”: panel boczny pod nagłówkiem zakładki; „Lekcja” bez szuflady: pod nagłówkiem po lewej, gdzie otwiera się szuflada), alfa tła 0,95, stos zawsze w oknie (`toast::ToastPlace`, testy `toast::tests` i `layout_overlap::dymki_na_wysokosci_wczytanych_plikow`).
   - [ ] Wydanie 1.1.0 i test aktualizacji
+    - Przegląd zmian po teście: `reviewer`, 11.12.2026, zakres `c7eceb0..7c8a462` i logika z `4694502`. Wynik: 0 krytycznych, 1 ważne (W1: bez DX12 w karcie wgpu wybiera programowy WARP zamiast zapasu glow), 5 drobnych (D1 przerwa > 30 s w edycji, D2 „Zapisz jako…” bez jednej transakcji, D3 znacznik czasu kursora, D4 dymek przy zminimalizowanym oknie, D5 zapas rozmiaru exe 507 KiB i jednostka MB/MiB). Testy: `cargo test --workspace` 700 ok, `dll_hardening --ignored` 2 ok (debug), `cargo deny --offline check licenses` ok – `docs\review-faza9b.md`
 
 ## Decyzje autora (10.12.2026)
 - Wydanie 1.1.0 (11.12.2026): autor zaakceptował test 1.1 w oknie (uwagi 1–17) i zlecił **przegląd zmian po teście, a potem wydanie 1.1.0** – build, podpis jego certyfikatem przez zalogowany SimplySign i publikację na GitHubie (zgoda dotyczy tego wydania).
