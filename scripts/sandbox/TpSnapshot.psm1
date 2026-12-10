@@ -4,8 +4,12 @@
 #
 # Migawka = słownik (bez rozróżniania wielkości liter) ścieżka → opis:
 #   system plików:  "D" katalog, "L" dowiązanie (junction/symlink – bez wchodzenia),
-#                   "F|<rozmiar>|<czas modyfikacji>|<SHA-256 albo ->" plik (skrót tylko dla
-#                   ścieżek TeacherPlay – reszta systemu to szum, a liczenie trwałoby długo);
+#                   "F|<rozmiar>|<LastWriteTimeUtc w tickach>|<SHA-256 albo ->" plik. Skrót
+#                   tylko dla ścieżek pasujących do $TpPattern (kilka plików, wykrywa zmianę
+#                   treści przy tym samym rozmiarze i czasie); reszta systemu = ścieżka, rozmiar,
+#                   czas – to wystarcza do wykrycia pozostałości. Rozmiar i czas pochodzą
+#                   z wyliczania katalogu (FindFirstFile), bez otwierania plików.
+#                   Katalogi z $PruneDirs: sam wpis "D", bez zawartości (uzasadnienie niżej).
 #   rejestr:        "HKEY_…\klucz" → "K", "HKEY_…\klucz\\:nazwa" → "dane" (z pliku `reg export`;
 #                   REG_EXPAND_SZ/REG_MULTI_SZ zdekodowane z hex do tekstu, żeby dało się
 #                   je dopasować).
@@ -26,6 +30,7 @@ using System.IO;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
+using System.Threading.Tasks;
 
 namespace TpSnap {
 public static class Native {
@@ -43,7 +48,8 @@ public static class Native {
     }
 
     // Rekurencyjnie, bez wchodzenia w dowiązania; katalogi bez dostępu pomijane (liczone).
-    public static int AddTree(Dictionary<string, string> map, string root, Regex hash) {
+    // `prune`: katalogi zapisywane jako "D" bez zawartości (nigdy ścieżki pasujące do `hash`).
+    public static int AddTree(Dictionary<string, string> map, string root, Regex hash, Regex prune) {
         int denied = 0;
         var stack = new Stack<DirectoryInfo>();
         var top = new DirectoryInfo(root);
@@ -59,7 +65,12 @@ public static class Native {
                 string p = i.FullName;
                 if ((i.Attributes & FileAttributes.ReparsePoint) != 0) { map[p] = "L"; continue; }
                 var d = i as DirectoryInfo;
-                if (d != null) { map[p] = "D"; stack.Push(d); continue; }
+                if (d != null) {
+                    map[p] = "D";
+                    bool pruned = prune != null && prune.IsMatch(p) && !(hash != null && hash.IsMatch(p));
+                    if (!pruned) stack.Push(d);
+                    continue;
+                }
                 var f = (FileInfo)i;
                 long len = 0; long t = 0;
                 try { len = f.Length; t = f.LastWriteTimeUtc.Ticks; } catch (Exception) { }
@@ -68,6 +79,39 @@ public static class Native {
             }
         }
         return denied;
+    }
+
+    // Kilka drzew naraz (osobne słowniki, potem scalenie) – w Sandbox odczyt katalogów
+    // z obrazu bazowego czeka głównie na wejście/wyjście, więc wątki się nakładają.
+    public static int AddTrees(Dictionary<string, string> map, string[] roots, Regex hash, Regex prune) {
+        var parts = new Dictionary<string, string>[roots.Length];
+        var denied = new int[roots.Length];
+        Parallel.For(0, roots.Length, new ParallelOptions { MaxDegreeOfParallelism = 4 }, i => {
+            parts[i] = NewMap();
+            denied[i] = AddTree(parts[i], roots[i], hash, prune);
+        });
+        int sum = 0;
+        for (int i = 0; i < roots.Length; i++) {
+            foreach (var kv in parts[i]) map[kv.Key] = kv.Value;
+            sum += denied[i];
+        }
+        return sum;
+    }
+
+    // Pliki .reg równolegle (osobne słowniki, scalenie w kolejności plików).
+    public static int AddRegFiles(Dictionary<string, string> map, string[] files, Regex keep, string[] fullPrefixes) {
+        var parts = new Dictionary<string, string>[files.Length];
+        var counts = new int[files.Length];
+        Parallel.For(0, files.Length, new ParallelOptions { MaxDegreeOfParallelism = 4 }, i => {
+            parts[i] = NewMap();
+            counts[i] = AddRegFile(parts[i], files[i], keep, fullPrefixes);
+        });
+        int n = 0;
+        for (int i = 0; i < files.Length; i++) {
+            foreach (var kv in parts[i]) map[kv.Key] = kv.Value;
+            n += counts[i];
+        }
+        return n;
     }
 
     // Nazwa pliku listy skoków dla AppUserModelID: CRC-64 (odwrócony wielomian
@@ -106,17 +150,41 @@ public static class Native {
         return data.Substring(0, c + 1) + "\"" + s + "\"";
     }
 
+    // Czy wartość z klucza spoza `keep`/`fullPrefixes` może pasować: nazwa lub dane tekstowe
+    // pasują wprost, a REG_EXPAND_SZ/REG_MULTI_SZ (hex(2)/hex(7)) trzeba najpierw zdekodować.
+    // Pozostałe wartości (dword, binarne hex:) pomijamy bez parsowania – w szesnastkowym
+    // zapisie i tak nie byłoby tekstu „TeacherPlay”, a to one zajmują większość pliku.
+    static bool MayMatch(string line, Regex keep) {
+        return keep != null && (keep.IsMatch(line) || line.IndexOf("=hex(2):", StringComparison.Ordinal) >= 0
+            || line.IndexOf("=hex(7):", StringComparison.Ordinal) >= 0);
+    }
+
     // Plik .reg (UTF-16 z `reg export`). Zachowuje: klucze i wartości pasujące do `keep`
     // (ścieżka klucza albo nazwa/dane wartości) oraz wszystko pod `fullPrefixes`.
+    // Wieloliniowe wartości (kontynuacja „\”) składane w StringBuilder; niepotrzebne są
+    // przewijane bez składania (wcześniej sklejanie łańcuchów było kwadratowe – duże
+    // wartości binarne w HKLM\SOFTWARE kosztowały minuty).
     public static int AddRegFile(Dictionary<string, string> map, string file, Regex keep, string[] fullPrefixes) {
         int n = 0;
         string key = null; bool keyFull = false, keyMatch = false;
         var valueRe = new Regex("^(?:\"((?:[^\"\\\\]|\\\\.)*)\"|(@))=(.*)$");
-        string pending = null;
+        StringBuilder pending = null; bool skipCont = false;
         foreach (var raw in File.ReadLines(file)) {
-            string line = raw;
-            if (pending != null) { line = pending + line.TrimStart(); pending = null; }
-            if (line.EndsWith("\\") && !line.StartsWith("[")) { pending = line.Substring(0, line.Length - 1); continue; }
+            string line;
+            if (skipCont) { if (!raw.EndsWith("\\")) skipCont = false; continue; }
+            if (pending != null) {
+                string t = raw.TrimStart();
+                if (t.EndsWith("\\")) { pending.Append(t, 0, t.Length - 1); continue; }
+                pending.Append(t);
+                line = pending.ToString(); pending = null;
+            } else {
+                line = raw;
+                if (line.EndsWith("\\") && !line.StartsWith("[")) {
+                    if (key == null || (!keyFull && !keyMatch && !MayMatch(line, keep))) { skipCont = true; continue; }
+                    pending = new StringBuilder(line, 0, line.Length - 1, Math.Max(256, line.Length * 4));
+                    continue;
+                }
+            }
             if (line.Length == 0 || line.StartsWith("Windows Registry Editor")) continue;
             if (line.StartsWith("[") && line.EndsWith("]")) {
                 key = line.Substring(1, line.Length - 2);
@@ -129,6 +197,7 @@ public static class Native {
                 continue;
             }
             if (key == null) continue;
+            if (!keyFull && !keyMatch && !MayMatch(line, keep)) continue;
             var m = valueRe.Match(line);
             if (!m.Success) continue;
             string name = m.Groups[2].Success ? "@" : Unescape(m.Groups[1].Value);
@@ -166,32 +235,71 @@ $script:FullRegPrefixes = @(
     'HKEY_CURRENT_USER\Software\TeacherPlay'
 )
 
+# Katalogi zapisywane bez zawartości (sam wpis "D"): ogromne albo bez przerwy zmieniane przez
+# Windows, a ani instalator Inno, ani launcher/program TeacherPlay w nich nie piszą. Wzorce
+# dotyczą pełnej ścieżki katalogu. NIE są tu: AppData (poza Packages), menu Start, pulpit,
+# ProgramData\TeacherPlay, Program Files\TeacherPlay, TEMP, Recent i listy skoków.
+$script:PruneDirs = @(
+    # Pakiety Microsoft Store (MSIX). Instalator Inno kopiuje do Program Files\TeacherPlay albo
+    # %LOCALAPPDATA%\Programs\TeacherPlay; katalog chroniony ACL TrustedInstaller, tysiące plików.
+    '\\Program Files\\WindowsApps$',
+    '\\Program Files\\ModifiableWindowsApps$',
+    # Microsoft Defender: definicje, historia skanów, kwarantanna – setki MB, zmieniają się same
+    # w trakcie testu (szum); żaden składnik TeacherPlay tam nie pisze.
+    '\\ProgramData\\Microsoft\\Windows Defender$',
+    '\\ProgramData\\Microsoft\\Windows Defender Advanced Threat Protection$',
+    # Indeks wyszukiwania Windows (Windows.edb i dzienniki) – baza systemu, zmienia się sama.
+    '\\ProgramData\\Microsoft\\Search$',
+    # Dane pakietów Store (wspólne i każdego profilu). TeacherPlay nie jest pakietem MSIX, więc
+    # nie ma tu katalogu; jedyne, co Windows mógłby tu odłożyć, to pamięć podręczna menu Start
+    # (StartMenuExperienceHost) – ślad Windows, którego żaden deinstalator nie usuwa.
+    '\\ProgramData\\Packages$',
+    '\\Users\\[^\\]+\\AppData\\Local\\Packages$'
+)
+
 function New-TpSnapshot {
     <#
     .SYNOPSIS Migawka katalogów (`-Roots`) i rejestru (`-RegKeys`, np. HKLM\SOFTWARE, HKCU).
+    Zwraca też czasy części (FsSeconds – katalogi, RegExportSeconds – czekanie na `reg export`
+    po katalogach, RegParseSeconds – odczyt plików .reg).
     #>
     param(
         [string[]]$Roots = @(),
         [string[]]$RegKeys = @(),
         [string[]]$RegFiles = @(), # gotowe pliki .reg (test lokalny)
-        [string]$WorkDir = $env:TEMP
+        [string]$WorkDir = $env:TEMP,
+        [switch]$NoPrune
     )
     $map = [TpSnap.Native]::NewMap()
-    $hash = New-Object Text.RegularExpressions.Regex $script:TpPattern
-    $denied = 0
-    foreach ($r in $Roots) { $denied += [TpSnap.Native]::AddTree($map, $r, $hash) }
-    $files = @($RegFiles | Where-Object { $_ })
-    foreach ($k in $RegKeys) {
+    $opt = [Text.RegularExpressions.RegexOptions]::Compiled
+    $hash = New-Object Text.RegularExpressions.Regex $script:TpPattern, $opt
+    $prune = if ($NoPrune) { $null } else { New-Object Text.RegularExpressions.Regex ('(?i)(' + ($script:PruneDirs -join '|') + ')'), $opt }
+    $sw = [Diagnostics.Stopwatch]::StartNew()
+    # `reg export` startuje od razu i pracuje równolegle z wyliczaniem katalogów.
+    $exports = foreach ($k in $RegKeys) {
         $f = Join-Path $WorkDir ("tpreg-{0}.reg" -f ([guid]::NewGuid().ToString('N')))
-        $p = Start-Process -FilePath "$env:windir\System32\reg.exe" -ArgumentList @('export', "`"$k`"", "`"$f`"", '/y') -Wait -PassThru -WindowStyle Hidden
-        if ($p.ExitCode -ne 0) { Write-Warning "reg export ${k}: kod $($p.ExitCode)"; continue }
-        $files += $f
+        $p = Start-Process -FilePath "$env:windir\System32\reg.exe" -ArgumentList @('export', "`"$k`"", "`"$f`"", '/y') -PassThru -WindowStyle Hidden
+        $null = $p.Handle # bez tego ExitCode po WaitForExit() bywa pusty (Windows PowerShell)
+        [pscustomobject]@{ Key = $k; File = $f; Process = $p }
     }
-    foreach ($f in $files) {
-        $null = [TpSnap.Native]::AddRegFile($map, $f, $hash, $script:FullRegPrefixes)
-        if ($f -like (Join-Path $WorkDir 'tpreg-*.reg')) { Remove-Item -LiteralPath $f -Force }
+    $roots = [string[]]@($Roots | Where-Object { $_ })
+    $denied = [TpSnap.Native]::AddTrees($map, $roots, $hash, $prune)
+    $fsSec = $sw.Elapsed.TotalSeconds
+    $sw.Restart()
+    $files = @($RegFiles | Where-Object { $_ })
+    foreach ($e in @($exports)) {
+        $e.Process.WaitForExit()
+        if ($e.Process.ExitCode -ne 0) { Write-Warning "reg export $($e.Key): kod $($e.Process.ExitCode)"; continue }
+        $files += $e.File
     }
-    [pscustomobject]@{ Map = $map; Denied = $denied; Taken = Get-Date }
+    $expSec = $sw.Elapsed.TotalSeconds
+    $sw.Restart()
+    if ($files.Count -gt 0) { $null = [TpSnap.Native]::AddRegFiles($map, [string[]]$files, $hash, [string[]]$script:FullRegPrefixes) }
+    foreach ($e in @($exports)) { if (Test-Path -LiteralPath $e.File) { Remove-Item -LiteralPath $e.File -Force } }
+    [pscustomobject]@{
+        Map = $map; Denied = $denied; Taken = Get-Date
+        FsSeconds = $fsSec; RegExportSeconds = $expSec; RegParseSeconds = $sw.Elapsed.TotalSeconds
+    }
 }
 
 function Save-TpSnapshot([object]$Snapshot, [string]$Path) {
@@ -229,7 +337,10 @@ $script:WindowsTraces = @(
     '\\Shell\\Bags', '\\Shell\\BagMRU', '\\Notifications\\', '\\TaskBand', '\\AppCompatCache',
     '\\Microsoft\\Windows\\Recent\\', '\\Explorer\\iconcache', '\\Explorer\\thumbcache',
     '\\Microsoft\\Windows\\Caches\\', '\\Windows\\CurrentVersion\\Search\\',
-    '\\Microsoft\\Windows\\Start Menu\\Programs\\.*\.lnk~', '\\Windows\\Shell\\', '\\Explorer\\Streams\\'
+    '\\Microsoft\\Windows\\Start Menu\\Programs\\.*\.lnk~', '\\Windows\\Shell\\', '\\Explorer\\Streams\\',
+    # Menu Start i dźwięk (test 10.12.2026): pamięć kafelka AppUserModelID i zapamiętane
+    # urządzenie audio programu – zapisuje je powłoka i usługa audio Windows, nie instalator.
+    '\\CurrentVersion\\Start\\TileProperties\\', '\\CurrentVersion\\AppListBackup\\', '\\Audio\\PolicyConfig\\PropertyStore\\'
 )
 
 # Wyjątki dozwolone zawsze (PLAN.md §4.5, notatki Fazy 6–7): log deinstalacji w %TEMP%
@@ -331,4 +442,9 @@ function Format-TpResult {
     $sb.ToString()
 }
 
-Export-ModuleMember -Function New-TpSnapshot, Save-TpSnapshot, Compare-TpSnapshot, Get-TpCategory, Test-TpResidue, Format-TpResult, Get-TpJumpListFiles
+function Format-TpSnapshotTiming([string]$Name, [object]$Snapshot, [double]$TotalSeconds) {
+    '   [{0:HH:mm:ss}] migawka „{1}”: {2:N0} s (katalogi {3:N0} s, reg export – czekanie {4:N0} s, rejestr {5:N0} s), {6} wpisów, {7} katalogów bez dostępu' -f `
+        $Snapshot.Taken, $Name, $TotalSeconds, $Snapshot.FsSeconds, $Snapshot.RegExportSeconds, $Snapshot.RegParseSeconds, $Snapshot.Map.Count, $Snapshot.Denied
+}
+
+Export-ModuleMember -Function New-TpSnapshot, Save-TpSnapshot, Compare-TpSnapshot, Get-TpCategory, Test-TpResidue, Format-TpResult, Get-TpJumpListFiles, Format-TpSnapshotTiming

@@ -120,6 +120,16 @@ Check 'junction = jeden wpis „L”, bez zawartości celu' ($d5.Count -eq 1 -an
 cmd /c rmdir "$U\AppData\Roaming\TeacherPlay" | Out-Null
 Check 'cel dowiązania nietknięty' (Test-Path "$junctionTarget\nie-ruszac.txt")
 
+Write-Host '== 5b. Katalogi przycinane (WindowsApps, Defender) – sam wpis, bez zawartości'
+Touch "$PF\WindowsApps\Pakiet_1.0\app.exe" 'MZ'
+Touch "$PD\Microsoft\Windows Defender\Scans\History\x.bin" 'D'
+$s5 = Snap
+Check 'WindowsApps: katalog jest, zawartości brak' ($s5.Map.ContainsKey("$PF\WindowsApps") -and -not $s5.Map.ContainsKey("$PF\WindowsApps\Pakiet_1.0"))
+Check 'Defender: katalog jest, zawartości brak' ($s5.Map.ContainsKey("$PD\Microsoft\Windows Defender") -and -not $s5.Map.ContainsKey("$PD\Microsoft\Windows Defender\Scans"))
+Check '-NoPrune widzi zawartość' ((New-TpSnapshot -Roots $roots -NoPrune).Map.ContainsKey("$PF\WindowsApps\Pakiet_1.0\app.exe"))
+Check 'czasy części migawki zwrócone' ($null -ne $s5.FsSeconds -and $null -ne $s5.RegParseSeconds)
+Remove-Item -Recurse -Force "$PF\WindowsApps", "$PD\Microsoft"
+
 Write-Host '== 6. Zmiana treści pliku TeacherPlay wykrywana skrótem SHA-256 (ten sam rozmiar i czas)'
 Touch "$U\AppData\Roaming\TeacherPlay\settings.txt" 'AAAA'
 $t = (Get-Item "$U\AppData\Roaming\TeacherPlay\settings.txt").LastWriteTimeUtc
@@ -137,6 +147,9 @@ $hexLines = @()
 $parts = $hexPath -split ','
 for ($i = 0; $i -lt $parts.Count; $i += 20) { $hexLines += ($parts[$i..([math]::Min($i + 19, $parts.Count - 1))] -join ',') }
 $hexValue = '"Ikona"=hex(2):' + ($hexLines -join ",\`r`n  ")
+# Duża wartość binarna (wiele linii) w obcym kluczu – parser ją przewija bez składania.
+$binLines = @(1..400 | ForEach-Object { (@(1..25) | ForEach-Object { '5a' }) -join ',' })
+$binValue = '"Duza"=hex:' + ($binLines -join ",\`r`n  ") + "`r`n" + '"Sciezka"="C:\\Programy\\TeacherPlay\\x.exe"'
 $regBefore = @'
 Windows Registry Editor Version 5.00
 
@@ -166,6 +179,9 @@ $regInstalled = $regBefore + @"
 
 [HKEY_CURRENT_USER\Software\Inny\Skrot]
 $hexValue
+
+[HKEY_CURRENT_USER\Software\Inny\Binarne]
+$binValue
 
 [HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Explorer\FeatureUsage\AppSwitched]
 "TeacherPlay.TeacherPlay"=dword:00000001
@@ -198,6 +214,8 @@ Check 'po instalacji: klucz TeacherPlay, wpis deinstalacji, OpenWithProgids, Run
     ($di.Path -contains "HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Uninstall\{$guid}_is1\\:DisplayName") -and
     ($di.Path -contains 'HKEY_CURRENT_USER\Software\Classes\.mp3\OpenWithProgids\\:TeacherPlay.mp3') -and
     ($di.Path -contains 'HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Run\\:CosBezNazwy'))
+Check 'duża wartość binarna pominięta, następna wartość tekstowa wykryta' ((-not $ri.Map.ContainsKey('HKEY_CURRENT_USER\Software\Inny\Binarne\\:Duza')) -and
+    ($ri.Map['HKEY_CURRENT_USER\Software\Inny\Binarne\\:Sciezka'] -like '*TeacherPlay*'))
 Check 'REG_EXPAND_SZ (hex(2), kilka linii) zdekodowany' ($ri.Map['HKEY_CURRENT_USER\Software\Inny\Skrot\\:Ikona'] -like '*TeacherPlay\TeacherPlay.exe*')
 $r7 = Test-TpResidue -Before $rb -After $ra
 Check 'rejestr: NIEZALICZONY przez wartość w obcym kluczu' ((-not $r7.Passed) -and (@($r7.Fail.Path) -contains 'HKEY_CURRENT_USER\Software\Inny\Skrot\\:Ikona'))

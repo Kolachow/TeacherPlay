@@ -62,7 +62,13 @@ $isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIden
     [Security.Principal.WindowsBuiltInRole]::Administrator)
 Write-Report "TeacherPlay – test deinstalacji bez śladu, $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')"
 Write-Report "Windows $([Environment]::OSVersion.Version), użytkownik $env:USERNAME, administrator: $isAdmin"
-Write-Report "Instalator: $setup ($((Get-Item $setup).VersionInfo.ProductVersion), $((Get-Item $setup).Length) B)"
+# Inno Setup wpisuje wersję w stałe pole zasobu Setup.e32 i dopełnia ją spacjami – stąd Trim().
+Write-Report "Instalator: $setup ($("$((Get-Item $setup).VersionInfo.ProductVersion)".Trim()), $((Get-Item $setup).Length) B)"
+$runClock = [Diagnostics.Stopwatch]::StartNew()
+function Write-Step([string]$Text) {
+    # Postęp z godziną i czasem od startu – widoczny w raporcie na hoście w trakcie testu.
+    Write-Report ('   [{0:HH:mm:ss} +{1:mm\:ss}] {2}' -f (Get-Date), $runClock.Elapsed, $Text)
+}
 
 $all = @('peruser', 'allusers', 'peruser-keepaudio', 'peruser-keepconfig', 'peruser-keepboth', 'allusers-keepaudio')
 if (-not $Scenarios) {
@@ -95,9 +101,10 @@ function Get-RegRoots {
 }
 
 function New-Snapshot([string]$Name) {
+    Write-Step ('migawka „{0}” – start' -f $Name)
     $sw = [Diagnostics.Stopwatch]::StartNew()
     $snap = New-TpSnapshot -Roots (Get-FsRoots) -RegKeys (Get-RegRoots) -WorkDir $work
-    Write-Host ("   migawka {0}: {1} wpisów, {2} katalogów bez dostępu, {3:N0} s" -f $Name, $snap.Map.Count, $snap.Denied, $sw.Elapsed.TotalSeconds)
+    Write-Report (Format-TpSnapshotTiming $Name $snap $sw.Elapsed.TotalSeconds)
     $snap
 }
 
@@ -130,22 +137,22 @@ function Invoke-Program([string]$Launcher, [string]$DataDir, [Management.Automat
     try {
         $sp = @{ FilePath = $Launcher; ArgumentList = @("`"$tone`""); PassThru = $true; WorkingDirectory = $work }
         if ($Credential) { $sp.Credential = $Credential; $sp.LoadUserProfile = $true }
-        $launcher = Start-Process @sp
+        $proc = Start-Process @sp
     } finally { Remove-Item Env:\TEACHERPLAY_DATA_DIR -ErrorAction SilentlyContinue }
     $sw = [Diagnostics.Stopwatch]::StartNew(); $window = $false
     while ($sw.Elapsed.TotalSeconds -lt 40) {
         $app = Get-Process -Name 'teacherplay-app' -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne [IntPtr]::Zero } | Select-Object -First 1
         if ($app) { $window = $true; break }
-        if ($launcher.HasExited -and -not (Get-Process -Name 'teacherplay-app' -ErrorAction SilentlyContinue)) { break }
+        if ($proc.HasExited -and -not (Get-Process -Name 'teacherplay-app' -ErrorAction SilentlyContinue)) { break }
         Start-Sleep -Milliseconds 250
     }
     if ($window) {
         Start-Sleep -Seconds 8 # import pliku, widmo, potwierdzenie startu dla launchera
         $null = $app.CloseMainWindow()
         if (-not $app.WaitForExit(20000)) { $app.Kill() }
-        $null = $launcher.WaitForExit(20000)
+        $null = $proc.WaitForExit(20000)
     }
-    $code = if ($launcher.HasExited) { $launcher.ExitCode } else { 'działa' }
+    $code = if ($proc.HasExited) { $proc.ExitCode } else { 'działa' }
     Stop-TpProcesses # np. okno błędu launchera, gdy program się nie uruchomił
     Write-Report ("   program ({0}): okno {1}, launcher: {2}" -f $What, $(if ($window) { 'pokazane' } else { 'NIE pokazane (brak OpenGL w Sandbox? – dane zasiane, patrz niżej)' }), $code)
     $window
@@ -219,7 +226,7 @@ function Initialize-SecondUser {
         Write-Report "Drugi użytkownik: $name (profil utworzony przed migawką)"
         return $cred
     } catch {
-        Write-Report "Drugi użytkownik: nie udało się utworzyć ($($_.Exception.Message)) – wariant „dla wszystkich” bez niego"
+        Write-Report ("Drugi użytkownik: nie udało się utworzyć ({0}) – wariant {1} bez niego" -f $_.Exception.Message, '„dla wszystkich”')
         return $null
     }
 }
@@ -269,13 +276,17 @@ foreach ($sc in $Scenarios) {
         Stop-TpProcesses
         $before = New-Snapshot 'przed instalacją'
 
+        Write-Step 'instalacja – start'
+        $swStep = [Diagnostics.Stopwatch]::StartNew()
         Install-Tp $sc $cfg.AllUsers
+        Write-Step ('instalacja – koniec, {0:N0} s' -f $swStep.Elapsed.TotalSeconds)
         $installDir = if ($cfg.AllUsers) { Join-Path $env:ProgramFiles 'TeacherPlay' } else { Join-Path $env:LOCALAPPDATA 'Programs\TeacherPlay' }
         $launcherExe = Join-Path $installDir 'TeacherPlay.exe'
         Write-Report "   zainstalowano: $installDir"
 
         # Program: z własnym katalogiem danych (poza obszarami TeacherPlay) i domyślnie (%APPDATA%).
         if (Test-Path $customData) { Remove-Item -Recurse -Force $customData }
+        Write-Step 'uruchomienia programu – start'
         $null = Invoke-Program $launcherExe $customData $null 'TEACHERPLAY_DATA_DIR=C:\tp-data'
         $null = Invoke-Program $launcherExe '' $null 'domyślny katalog danych'
         if (Initialize-SeedData (Join-Path $env:APPDATA 'TeacherPlay')) { Write-Report '   dane zasiane w %APPDATA%\TeacherPlay (program nie utworzył biblioteki)' }
@@ -291,8 +302,10 @@ foreach ($sc in $Scenarios) {
         $used = @(Compare-TpSnapshot $before $installed | Where-Object { "$($_.Path) $($_.After)" -match ('teacherplay|' + $guid) }).Count
         Write-Report "   śladów TeacherPlay po instalacji i użyciu: $used (kontrola, że migawka je widzi)"
 
+        Write-Step 'deinstalacja – start'
         Uninstall-Tp $sc $cfg.AllUsers $cfg.Flags
         $after = New-Snapshot 'po deinstalacji'
+        Write-Step 'porównanie migawek'
 
         $res = Test-TpResidue -Before $before -After $after -Expected $cfg.Expected -MustRemain $cfg.MustRemain
         $text = Format-TpResult "Wariant $sc" $res
@@ -306,6 +319,7 @@ foreach ($sc in $Scenarios) {
             if (Test-Path -LiteralPath $d.Path) { Remove-Item -LiteralPath $d.Path -Recurse -Force -ErrorAction SilentlyContinue }
         }
         if (Test-Path $customData) { Remove-Item -Recurse -Force $customData }
+        Write-Step "wariant $sc – koniec"
     } catch {
         Write-Report "   BŁĄD wariantu: $($_.Exception.Message)"
         $summary += "${sc}: BŁĄD ($($_.Exception.Message))"
@@ -316,5 +330,6 @@ foreach ($sc in $Scenarios) {
 Write-Report ''
 Write-Report '##### Podsumowanie'
 $summary | ForEach-Object { Write-Report "   $_" }
+Write-Report ('Czas całego testu: {0:hh\:mm\:ss}' -f $runClock.Elapsed)
 Write-Report "Raport: D:\DevCache\sandbox\out\$(Split-Path $reportFile -Leaf)"
 Set-Content -Path (Join-Path $Out 'DONE.txt') -Value ($summary -join "`r`n") -Encoding UTF8

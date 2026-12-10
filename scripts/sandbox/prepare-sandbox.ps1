@@ -55,7 +55,7 @@ if ($Root -ne 'D:\DevCache\sandbox') {
     (Get-Content $wsb -Raw).Replace('D:\DevCache\sandbox', $Root) | Set-Content $wsb -Encoding UTF8
 }
 
-$ver = (Get-Item -LiteralPath $Installer).VersionInfo.ProductVersion
+$ver = "$((Get-Item -LiteralPath $Installer).VersionInfo.ProductVersion)".Trim() # Inno dopełnia spacjami
 Write-Host "Instalator: $Installer ($ver)"
 Write-Host "Warianty: $(if ($Scenarios) { $Scenarios -join ', ' } else { 'wszystkie' })"
 Write-Host "Gotowe: $wsb"
