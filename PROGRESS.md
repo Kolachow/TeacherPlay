@@ -70,7 +70,7 @@
     - Poprawki W1, W2, D3, D4 z przeglądu i domknięcia (`rust-dev`, 10.12.2026): „Usuń z biblioteki” uprzedza o linii szczegółowej i zapisanych listach („Usuń mimo to”), import `.tpplaylist` sonduje i sprząta wszystkie nagrania z paczki, nieotwieralne nagranie nie blokuje linii (pomijane, oznaczone, jeden komunikat), widma linii odświeżane (`detail::recordings`), czytelny komunikat „eksport/import za duży”, suma długości sekwencji bez przepełnienia (`tp-audio`), etykiety wszystkich pauz na widmie (wąska pauza też ma pigułkę, pigułka obejmuje „×”); 8 nowych kluczy Fluent w 6 językach; pełne `fmt`, `clippy -D warnings`, `cargo test --workspace` (652 testy ok), `cargo deny check` – ok – `docs\review-faza9.md`
   - [ ] Uwagi autora po teście 1.1 w oknie (10.12.2026, PLAN.md §13 „Uwagi autora po teście 1.1 w oknie”, 11 punktów)
     - [ ] Runda 1: widmo i wydajność (uwagi 7–11) – `ui-dev`, high
-    - [ ] Ikony przycisków 1.1 – `designer`, medium
+    - [x] Ikony przycisków 1.1 – `designer`, medium; 11 SVG w `design/final/icons/svg-1.1/`, podgląd `design/final/icons/png-1.1/preview.png`, Canva `DAHdRiJCYtM` str. 27–37
     - [ ] Opisy części – dane – `rust-dev`, medium
     - [ ] Runda 2: panele, Ustawienia, przerwy, opisy w UI (uwagi 1–6) – `ui-dev`, medium
     - [ ] Tłumaczenia nowych tekstów – `translator`, medium; pełne testy
