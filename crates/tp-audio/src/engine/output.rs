@@ -40,26 +40,44 @@ pub enum OutputKind {
 /// Kopie dzielą jeden licznik (także po ponownym otwarciu wyjścia). Wartość wewnętrzna to
 /// `2 × ramki + 1`, gdy callback właśnie działa (blokada sekwencyjna dla [`Self::sample`]).
 #[derive(Clone, Debug, Default)]
-pub struct VirtualClock(Arc<AtomicU64>);
+pub struct VirtualClock(Arc<ClockInner>);
+
+#[derive(Debug, Default)]
+struct ClockInner {
+    frames: AtomicU64,
+    /// Wołane w wątku urządzenia: `true` przed pętlą callbacku (po przygotowaniu bufora),
+    /// `false` po niej – test zliczający alokacje w wątku czasu rzeczywistego.
+    hook: Option<fn(bool)>,
+}
 
 impl VirtualClock {
     pub fn new() -> Self {
         Self::default()
     }
 
+    /// Zegar z funkcją wołaną w wątku urządzenia wirtualnego na początku (`true`) i na końcu
+    /// (`false`) jego pętli – tylko dla testów (np. licznik alokacji w wątku audio).
+    #[doc(hidden)]
+    pub fn with_thread_hook(hook: fn(bool)) -> Self {
+        Self(Arc::new(ClockInner {
+            frames: AtomicU64::new(0),
+            hook: Some(hook),
+        }))
+    }
+
     /// Ramki pobrane przez urządzenie (bez wywołania, które właśnie trwa).
     pub fn frames(&self) -> u64 {
-        self.0.load(Ordering::Acquire) / 2
+        self.0.frames.load(Ordering::Acquire) / 2
     }
 
     /// Wynik `read` razem z liczbą ramek z tej samej chwili: `read` jest powtarzane, dopóki
     /// w trakcie nie działał callback (np. odczyt pozycji odtwarzania).
     pub fn sample<T>(&self, mut read: impl FnMut() -> T) -> (u64, T) {
         loop {
-            let before = self.0.load(Ordering::Acquire);
+            let before = self.0.frames.load(Ordering::Acquire);
             if before.is_multiple_of(2) {
                 let value = read();
-                if self.0.load(Ordering::Acquire) == before {
+                if self.0.frames.load(Ordering::Acquire) == before {
                     return (before / 2, value);
                 }
             }
@@ -68,11 +86,12 @@ impl VirtualClock {
     }
 
     fn begin(&self) {
-        self.0.fetch_add(1, Ordering::AcqRel);
+        self.0.frames.fetch_add(1, Ordering::AcqRel);
     }
 
     fn end(&self, frames: u32) {
         self.0
+            .frames
             .fetch_add(2 * u64::from(frames) - 1, Ordering::AcqRel);
     }
 }
@@ -259,6 +278,10 @@ impl VirtualDevice {
                 let mut buf = vec![0.0f32; period_frames as usize * channels];
                 let period = Duration::from_secs_f64(f64::from(period_frames) / f64::from(rate));
                 let mut next = Instant::now();
+                let hook = clock.0.hook;
+                if let Some(h) = hook {
+                    h(true);
+                }
                 while !stop2.load(Ordering::Relaxed) {
                     if !susp2.load(Ordering::Relaxed) {
                         clock.begin();
@@ -272,6 +295,9 @@ impl VirtualDevice {
                     } else {
                         next = now;
                     }
+                }
+                if let Some(h) = hook {
+                    h(false);
                 }
             })
             .ok();

@@ -13,11 +13,14 @@
 //! Wszystko tutaj działa poza wątkiem czasu rzeczywistego (wątek renderujący) i da się
 //! testować offline: `render` wypełnia zwykły bufor.
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use tp_core::schedule::{Item, ItemKind, Schedule};
 
+use super::ranges::RangePlan;
 use super::reader::{SchedReader, MAX_CHANNELS};
+use super::seqload::{lock_state, SeqState, SeqStream};
+use super::sequence::SequenceLayout;
 use crate::decode::{AudioStream, DecodeError, MAX_SAMPLE_RATE, MIN_SAMPLE_RATE};
 
 /// Najwolniejsze tempo (PLAN.md §2, decyzja 4).
@@ -27,6 +30,8 @@ pub const MAX_TEMPO: f64 = 2.0;
 
 /// Długość przenikania przy przejściu do/z tempa 1,0×.
 const XFADE_SECS: f64 = 0.020;
+/// Wyciszenie wyjścia przed końcem planu zakresów (ramki wyjścia, niezależnie od tempa).
+const END_FADE_SECS: f64 = 0.005;
 /// Zakres szukania wyrównania fazy przy przejściu 1,0× ↔ stretch.
 const ALIGN_SECS: f64 = 0.008;
 /// Ile ramek najwyżej czytamy z harmonogramu naraz.
@@ -329,6 +334,11 @@ pub struct Renderer {
     pending: Vec<Vec<f32>>,
     pending_pos: Option<usize>,
     align_range: usize,
+    /// Plan zakresów: oś renderera to wtedy czas planu ([`RangePlan`]).
+    plan: Option<Arc<RangePlan>>,
+    end_fade: usize,
+    /// Stan strumienia sekwencji (gdy renderer gra sekwencję).
+    seq: Option<Arc<Mutex<SeqState>>>,
 }
 
 impl Renderer {
@@ -353,9 +363,133 @@ impl Renderer {
             pending: vec![vec![0.0; xfade_len + align_range]; channels],
             pending_pos: None,
             align_range,
+            plan: None,
+            end_fade: ((END_FADE_SECS * f64::from(sr)) as usize).max(4),
+            seq: None,
         };
         r.seek(0);
         r
+    }
+
+    /// Renderer sekwencji segmentów ([`SequenceLayout`]), ustawiony na czas `start` osi
+    /// sekwencji. Uruchamia wątek wczytujący segmenty w tle (zaczyna od `start`).
+    pub fn for_sequence(layout: &Arc<SequenceLayout>, start: u64) -> Self {
+        let (stream, state) = SeqStream::new(layout.clone(), start);
+        let mut r = Self::new(Box::new(stream), Arc::new(layout.schedule()));
+        r.seq = Some(state);
+        r.seek(start);
+        r
+    }
+
+    /// Bieżący układ sekwencji (`None` – renderer pliku).
+    pub fn sequence(&self) -> Option<Arc<SequenceLayout>> {
+        self.seq.as_ref().map(|s| lock_state(s).layout().clone())
+    }
+
+    /// Czy wątek wczytujący ma już w pamięci całe okno wokół bieżącego miejsca (testy,
+    /// pomiary; dla pliku zawsze `true`).
+    pub fn sequence_ready(&self) -> bool {
+        self.seq
+            .as_ref()
+            .is_none_or(|s| lock_state(s).loader().is_idle())
+    }
+
+    /// Błędy wczytywania segmentów sekwencji od ostatniego wywołania (fragment zagrano ciszą).
+    pub fn take_sequence_errors(&mut self) -> Vec<String> {
+        self.seq
+            .as_ref()
+            .map_or_else(Vec::new, |s| lock_state(s).loader().take_errors())
+    }
+
+    /// Podmienia listę segmentów sekwencji (ten sam format – [`SequenceLayout::same_format`]).
+    /// `playing_pos` – czas osi sekwencji, który właśnie słychać.
+    ///
+    /// Jeśli od `playing_pos` do końca tego, co już przygotowano, nowa lista gra to samo
+    /// (np. dodano segment na końcu, usunięto albo przestawiono segment, który nie gra) –
+    /// zmiana jest bez przerwy, a pozycja przesuwa się razem z grającym segmentem. W
+    /// przeciwnym razie przeskok do tego samego miejsca grającego segmentu (albo do
+    /// następnego, jeśli grający usunięto) – [`SequenceLayout::map_time`].
+    pub fn apply_sequence(
+        &mut self,
+        layout: Arc<SequenceLayout>,
+        playing_pos: Option<u64>,
+    ) -> ScheduleSwap {
+        let Some(st) = self.seq.clone() else {
+            return ScheduleSwap::Seamless;
+        };
+        let old = lock_state(&st).layout().clone();
+        debug_assert!(old.same_format(&layout), "inny format sekwencji");
+        let now = self.out_pos.round() as u64;
+        let schedule = Arc::new(layout.schedule());
+        if let Some(plan) = self.plan.take() {
+            // Plan zakresów kończy się: przeskok do tego samego miejsca na nowej osi.
+            let at = plan.to_schedule(playing_pos.unwrap_or(now));
+            let target = old.map_time(&layout, at);
+            lock_state(&st).apply(layout, 0);
+            self.reader.set_schedule(schedule, 0);
+            self.reader.forget_decoded();
+            self.seek(target);
+            return ScheduleSwap::Seeked(target);
+        }
+        let a = playing_pos.map_or(now, |p| p.min(now));
+        let d = old.map_time(&layout, a) as i64 - a as i64;
+        let b = self.fifo.end().max(self.reader.position());
+        // Koniec już wyrenderowany (blok końca w kolejce) – tylko przeskok.
+        if !self.is_finished() && old.same_content(&layout, a, b, d) {
+            lock_state(&st).apply(layout, d);
+            self.fifo.trim_before(a);
+            self.fifo.shift(d);
+            self.path.shift(d);
+            self.out_pos = (self.out_pos + d as f64).max(0.0);
+            let reader_pos = self.reader.position().saturating_add_signed(d);
+            self.reader.set_schedule(schedule, reader_pos);
+            self.reader.forget_decoded();
+            return ScheduleSwap::Seamless;
+        }
+        let target = old.map_time(&layout, playing_pos.unwrap_or(now));
+        lock_state(&st).apply(layout, 0);
+        self.reader.set_schedule(schedule, 0);
+        self.reader.forget_decoded();
+        self.seek(target);
+        ScheduleSwap::Seeked(target)
+    }
+
+    /// Gra tylko zakresy planu (`None` – cały harmonogram) i przeskakuje do czasu `t` nowej
+    /// osi (czas planu albo harmonogramu). Na końcu planu wyjście wycisza się w ostatnich
+    /// 5 ms i kończy dokładnie w punkcie końca, a do time-stretchu nie trafia nic zza niego
+    /// (także przy 0,25×).
+    pub fn set_ranges(&mut self, plan: Option<Arc<RangePlan>>, t: u64) {
+        self.reader.set_plan(plan.as_deref());
+        self.plan = plan;
+        self.seek(t);
+    }
+
+    /// Bieżący plan zakresów.
+    pub fn ranges(&self) -> Option<&Arc<RangePlan>> {
+        self.plan.as_ref()
+    }
+
+    /// Podmienia harmonogram razem z planem zakresów i przeskakuje do czasu `t` nowej osi
+    /// (zmiana harmonogramu w trakcie odtwarzania zakresów).
+    pub fn replace_schedule(
+        &mut self,
+        schedule: Arc<Schedule>,
+        plan: Option<Arc<RangePlan>>,
+        t: u64,
+    ) {
+        self.reader.set_schedule(schedule, 0);
+        self.set_ranges(plan, t);
+    }
+
+    /// Pozycja w czasie harmonogramu (przy planie – przeliczona z czasu planu).
+    pub fn schedule_position(&self) -> u64 {
+        let u = self.out_pos.round() as u64;
+        self.plan.as_ref().map_or(u, |p| p.to_schedule(u))
+    }
+
+    /// Koniec renderowania: koniec harmonogramu albo planu zakresów.
+    fn end_limit(&self) -> u64 {
+        self.reader.len()
     }
 
     /// Kanały wyjścia (1 albo 2).
@@ -378,7 +512,7 @@ impl Renderer {
     }
 
     pub fn is_finished(&self) -> bool {
-        self.out_pos >= self.schedule().len() as f64
+        self.out_pos >= self.end_limit() as f64
     }
 
     /// Tempo zamówione (obowiązuje od następnego `render`).
@@ -402,7 +536,7 @@ impl Renderer {
 
     /// Przeskok: następna ramka wyjścia odpowiada dokładnie czasowi `t` harmonogramu.
     pub fn seek(&mut self, t: u64) {
-        let t = t.min(self.schedule().len());
+        let t = t.min(self.end_limit());
         self.xfade_pos = None;
         self.pending_pos = None;
         let pre = (self.stretcher.block + self.stretcher.interval) as u64;
@@ -427,6 +561,9 @@ impl Renderer {
     /// Jeśli od `playing_pos` do końca tego, co już przygotowano, oba harmonogramy dają ten
     /// sam dźwięk, tylko przesunięty w czasie – zmiana jest bez przerwy. W przeciwnym razie
     /// następuje przeskok do odpowiadającego miejsca nowego harmonogramu.
+    ///
+    /// Przy planie zakresów plan się kończy (przeskok do odpowiadającego miejsca nowego
+    /// harmonogramu); żeby go zachować, użyj [`Self::replace_schedule`].
     pub fn set_schedule(
         &mut self,
         schedule: Arc<Schedule>,
@@ -434,11 +571,21 @@ impl Renderer {
     ) -> ScheduleSwap {
         let old = self.schedule().clone();
         let now = self.out_pos.round() as u64;
+        if let Some(plan) = self.plan.take() {
+            let at = plan.to_schedule(playing_pos.unwrap_or(now));
+            let target = schedule.to_schedule(old.to_source(at));
+            self.reader.set_schedule(schedule, 0);
+            self.seek(target);
+            return ScheduleSwap::Seeked(target);
+        }
         let a = playing_pos.map_or(self.fifo.start, |p| p.min(now));
         let b = (self.fifo.end() + self.reader.fade_frames() + 1).min(old.len());
         // Za końcem starego harmonogramu bufor ma zera – nowy musi kończyć się w tym samym miejscu.
         let zero_tail = self.fifo.end() > old.len();
+        // Koniec już wyrenderowany (blok końca w kolejce) – tylko przeskok.
+        let finished = self.is_finished();
         let swap = same_mapping(&old, &schedule, a, b)
+            .filter(|_| !finished)
             .filter(|&d| !zero_tail || schedule.len() as i64 == old.len() as i64 + d);
         if let Some(d) = swap {
             self.fifo.trim_before(a);
@@ -459,7 +606,7 @@ impl Renderer {
     /// Renderuje do `out[c][..n]` (n ≤ `max_frames`, każdy `out[c]` musi mieć tyle miejsca).
     /// `frames == 0` tylko na końcu harmonogramu.
     pub fn render(&mut self, out: &mut [Vec<f32>], max_frames: usize) -> RenderChunk {
-        let len = self.schedule().len() as f64;
+        let len = self.end_limit() as f64;
         if self.out_pos >= len || max_frames == 0 {
             return RenderChunk {
                 frames: 0,
@@ -503,6 +650,20 @@ impl Renderer {
                 }
             }
             self.xfade_pos = (xp + n < len).then_some(xp + n);
+        }
+        if self.plan.is_some() {
+            // Koniec planu zakresów: wyjście wycisza się do zera dokładnie w punkcie końca
+            // (ogona time-stretchu za nim nie renderujemy).
+            let fade = self.end_fade as f64;
+            for k in 0..n {
+                let rem = (len - (self.out_pos + k as f64 * step)) / step;
+                if rem < fade {
+                    let g = raised_cosine(rem / fade) as f32;
+                    for o in out.iter_mut().take(self.channels) {
+                        o[k] *= g;
+                    }
+                }
+            }
         }
 
         let chunk = RenderChunk {

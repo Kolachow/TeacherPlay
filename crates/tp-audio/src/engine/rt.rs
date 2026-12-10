@@ -312,8 +312,10 @@ impl RtOutput {
                     break;
                 }
             }
-            if done > 0 {
-                wrote_audio = true;
+            // Pusty blok końca (przeskok na sam koniec, np. „Pomiń pauzę” w ostatniej pauzie)
+            // też rozpoczyna generację – inaczej przeskok nigdy by się nie zakończył.
+            if done > 0 || block.frames == 0 {
+                wrote_audio |= done > 0;
                 if self.stamp_pending {
                     self.stamp_pending = false;
                     let now = self.shared.nanos_since_start(Instant::now());
@@ -330,6 +332,9 @@ impl RtOutput {
                 self.drop_head();
                 if end {
                     self.shared.ended_gen.store(self.gen, Ordering::Release);
+                    // Za końcem nic nie gra: następna generacja (np. dalszy ciąg po końcu
+                    // zakresu, w pauzie) nie może zabrzmieć wyciszaniem od pełnej głośności.
+                    self.gain = 0.0;
                 }
             }
         }

@@ -10,6 +10,7 @@ use std::sync::Arc;
 
 use tp_core::schedule::{ItemKind, Schedule};
 
+use super::ranges::{RangePlan, Timeline};
 use crate::decode::{AudioStream, DecodeError, MAX_SAMPLE_RATE, MIN_SAMPLE_RATE};
 
 /// Najwięcej kanałów przetwarzania (stereo). Pliki wielokanałowe są miksowane do stereo.
@@ -25,6 +26,8 @@ const MAX_SAMPLE_ABS: f32 = 16.0;
 pub(crate) struct SchedReader {
     stream: Box<dyn AudioStream>,
     schedule: Arc<Schedule>,
+    /// Odcinki czytane naprawdę: cały harmonogram albo tylko zakresy planu.
+    timeline: Timeline,
     src_channels: usize,
     channels: usize,
     /// Czas harmonogramu następnej ramki.
@@ -55,6 +58,7 @@ impl SchedReader {
         let fade = (CUT_FADE_SECS * f64::from(sample_rate)).round().max(1.0) as u64;
         Self {
             stream,
+            timeline: Timeline::full(&schedule),
             schedule,
             src_channels,
             channels: src_channels.min(MAX_CHANNELS),
@@ -82,6 +86,11 @@ impl SchedReader {
         &self.schedule
     }
 
+    /// Długość osi czytania (harmonogram albo plan zakresów).
+    pub(crate) fn len(&self) -> u64 {
+        self.timeline.len()
+    }
+
     pub(crate) fn position(&self) -> u64 {
         self.pos
     }
@@ -90,15 +99,33 @@ impl SchedReader {
         self.fade
     }
 
-    /// Ustawia czas harmonogramu następnej ramki (dekoder przewija się dopiero przy odczycie).
+    /// Ustawia czas następnej ramki (dekoder przewija się dopiero przy odczycie).
     pub(crate) fn seek(&mut self, t: u64) {
-        self.pos = t.min(self.schedule.len());
+        self.pos = t.min(self.timeline.len());
     }
 
-    /// Podmienia harmonogram i ustawia pozycję w nowym czasie (bufor dekodera zostaje).
+    /// Podmienia harmonogram (bez planu zakresów) i ustawia pozycję w nowym czasie (bufor
+    /// dekodera zostaje).
     pub(crate) fn set_schedule(&mut self, schedule: Arc<Schedule>, pos: u64) {
+        self.timeline = Timeline::full(&schedule);
         self.schedule = schedule;
-        self.pos = pos.min(self.schedule.len());
+        self.pos = pos.min(self.timeline.len());
+    }
+
+    /// Czyta tylko zakresy planu (czas planu) albo – `None` – cały harmonogram.
+    pub(crate) fn set_plan(&mut self, plan: Option<&RangePlan>) {
+        self.timeline = match plan {
+            Some(p) => Timeline::planned(&self.schedule, p),
+            None => Timeline::full(&self.schedule),
+        };
+        self.pos = self.pos.min(self.timeline.len());
+    }
+
+    /// Zapomina zdekodowany zapas (źródło zmieniło oś czasu, np. nowy układ sekwencji).
+    pub(crate) fn forget_decoded(&mut self) {
+        self.dec_frames = 0;
+        self.dec_off = 0;
+        self.eof_at = None;
     }
 
     /// Pierwszy błąd dekodera od ostatniego wywołania (fragment zastąpiono ciszą).
@@ -111,10 +138,10 @@ impl SchedReader {
     pub(crate) fn read(&mut self, out: &mut [Vec<f32>], at: usize, n: usize) -> usize {
         let mut done = 0;
         while done < n {
-            let Some(idx) = self.schedule.item_index_at(self.pos) else {
+            let Some(idx) = self.timeline.item_index_at(self.pos) else {
                 break;
             };
-            let item = self.schedule.items()[idx];
+            let item = self.timeline.items()[idx];
             let off = self.pos - item.start;
             let take = ((item.len - off) as usize).min(n - done);
             match item.kind {
@@ -170,7 +197,7 @@ impl SchedReader {
 
     /// Przed odcinkiem źródła jest cięcie (nie jest ciągiem dalszym poprzedniego).
     fn cut_before(&self, idx: usize) -> bool {
-        let items = self.schedule.items();
+        let items = self.timeline.items();
         let Some(from) = items[idx].source_from() else {
             return false;
         };
@@ -183,14 +210,14 @@ impl SchedReader {
 
     /// Po odcinku źródła jest cięcie.
     fn cut_after(&self, idx: usize) -> bool {
-        let items = self.schedule.items();
+        let items = self.timeline.items();
         let item = &items[idx];
         let Some(from) = item.source_from() else {
             return false;
         };
         let end_src = from + item.len;
         match items.get(idx + 1) {
-            None => end_src < self.schedule.source_frames(),
+            None => end_src < self.timeline.source_frames(),
             Some(next) => next.source_from() != Some(end_src),
         }
     }

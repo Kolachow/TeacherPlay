@@ -10,6 +10,8 @@
 //! Każdy pomiar wypisuje wiersz `PERF|<budżet>|<wartość>|<jednostka>|<limit>|<OK|PRZEKROCZONE>`
 //! (zbiera go skrypt), a potem sprawdza limit asercją.
 
+mod common;
+
 use std::f64::consts::PI;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::thread;
@@ -17,7 +19,7 @@ use std::time::{Duration, Instant};
 
 use tp_audio::engine::{
     OutputKind, OutputStatus, PlaybackState, Player, PlayerConfig, PlayerEvent, PlayerStatus,
-    VirtualClock,
+    SeqPos, SeqSegment, VirtualClock,
 };
 use tp_audio::MemoryStream;
 use tp_core::schedule::{Schedule, TimeBase};
@@ -265,6 +267,163 @@ fn budzet_opoznienie_przeskoku_urzadzenie_wirtualne() {
 /// CPU silnika przy różnych tempach (time-stretch) i w bezczynności, urządzenie wirtualne
 /// (zużycie samego silnika, bez interfejsu i sterownika). Limit: ≤ 3% całego procesora.
 #[cfg(windows)]
+/// Zakresy (zaznaczenie części i pauz) i sekwencja z dwóch plików (44,1 kHz stereo i 48 kHz
+/// mono, dłuższa niż pamięć podręczna wczytywania – część przeskoków trafia w miejsca jeszcze
+/// niewczytane): start zaznaczenia, przeskok, „Pomiń pauzę”, start od znacznika < 50 ms;
+/// pierwszy dźwięk po wczytaniu sekwencji – informacyjnie (limit 100 ms).
+#[test]
+#[ignore = "pomiar czasu – scripts\\perf-budgets.ps1"]
+fn budzet_zakresy_i_sekwencja_urzadzenie_wirtualne() {
+    let _serial = serial();
+    let mut p = virtual_player(VirtualClock::new());
+    load_material(&mut p);
+    start_playing(&mut p);
+
+    let mut lat = Vec::new();
+    let mut worst = (0.0, String::new());
+    let mut note = |what: String, d: Duration| {
+        let v = ms(d);
+        if v > worst.0 {
+            worst = (v, what);
+        }
+        lat.push(v);
+    };
+    // Zaznaczenie: części 0, 3, 7 i pauza po części 3 (dźwięk/pauza co 2 s).
+    let sel = [
+        (secs(0.0), secs(2.0)),
+        (secs(12.0), secs(16.0)),
+        (secs(28.0), secs(30.0)),
+    ];
+    for tempo in [0.25, 1.0, 2.0] {
+        p.set_tempo(tempo);
+        thread::sleep(Duration::from_millis(100));
+        p.take_events();
+        for k in 0..4 {
+            assert!(p.play_ranges_from(&sel, secs(0.5 + 12.0 * f64::from(k % 3))));
+            note(
+                format!("start zaznaczenia @ {tempo}×"),
+                seek_latency(&mut p),
+            );
+            p.seek(secs(13.0 + 0.3 * f64::from(k)));
+            note(
+                format!("seek w zaznaczeniu @ {tempo}×"),
+                seek_latency(&mut p),
+            );
+            p.seek(secs(14.5));
+            seek_latency(&mut p);
+            assert!(p.skip_pause(), "pozycja w zaznaczonej pauzie");
+            note(
+                format!("pomiń pauzę w zaznaczeniu @ {tempo}×"),
+                seek_latency(&mut p),
+            );
+        }
+    }
+
+    // Sekwencja: 10 segmentów po 14 s na przemian z A i B, przerwy 0,5 s (≈ 145 s).
+    let dir = common::TempDir::new("perfseq");
+    let (a, b) = (dir.path("a.wav"), dir.path("b.wav"));
+    let st: Vec<f32> = common::sine_at(500.0, SR, 0, SR as usize * 90, 0.3)
+        .flat_map(|v| [v, v * 0.7])
+        .collect();
+    common::write_wav(&a, SR, 2, &st);
+    common::write_wav(
+        &b,
+        48_000,
+        1,
+        &common::sine_at(700.0, 48_000, 0, 48_000 * 90, 0.3).collect::<Vec<_>>(),
+    );
+    let list: Vec<SeqSegment> = (0..10u64)
+        .map(|k| {
+            let from = k / 2 * 14 + 2;
+            if k % 2 == 0 {
+                SeqSegment::file(&a, from * 44_100, (from + 14) * 44_100, 500)
+            } else {
+                SeqSegment::file(&b, from * 48_000, (from + 14) * 48_000, 500)
+            }
+            .with_id(k + 1)
+        })
+        .collect();
+    let t0 = Instant::now();
+    let layout = p
+        .load_sequence(
+            &list,
+            SeqPos::Source {
+                segment: 6,
+                frame: 20 * 44_100,
+            },
+        )
+        .expect("sekwencja");
+    p.play();
+    wait_for(&mut p, "pierwszy dźwięk sekwencji", |s| {
+        s.state == PlaybackState::Playing
+            && s.position
+                > layout.time_of(SeqPos::Source {
+                    segment: 6,
+                    frame: 20 * 44_100,
+                })
+    });
+    let first = ms(t0.elapsed());
+    p.take_events();
+    let r = f64::from(layout.sample_rate());
+    let mut seq = Vec::new();
+    for tempo in [0.5, 1.0, 2.0] {
+        p.set_tempo(tempo);
+        thread::sleep(Duration::from_millis(100));
+        p.take_events();
+        for k in 0..10usize {
+            // Znacznik w segmencie daleko od bieżącego miejsca.
+            let seg = (k * 7 + 3) % 10;
+            let e = layout.entries()[seg];
+            p.seek_seq(SeqPos::Source {
+                segment: seg,
+                frame: e.source_start + (e.source_end - e.source_start) / 3,
+            });
+            let d = seek_latency(&mut p);
+            seq.push(ms(d));
+            note(format!("znacznik w sekwencji @ {tempo}×"), d);
+            // Przerwa po segmencie i „Pomiń pauzę”.
+            p.seek(e.end() + (0.2 * r) as u64);
+            seek_latency(&mut p);
+            assert!(p.skip_pause(), "w przerwie");
+            note(
+                format!("pomiń pauzę w sekwencji @ {tempo}×"),
+                seek_latency(&mut p),
+            );
+        }
+    }
+    let underruns = p.status().underruns;
+    lat.sort_by(f64::total_cmp);
+    seq.sort_by(f64::total_cmp);
+    eprintln!(
+        "zakresy+sekwencja: n={}, mediana {:.1} ms, p95 {:.1} ms, maks. {:.1} ms; \
+         znaczniki w sekwencji: mediana {:.1} ms, maks. {:.1} ms; pierwszy dźwięk {first:.1} ms",
+        lat.len(),
+        percentile(&lat, 0.5),
+        percentile(&lat, 0.95),
+        lat[lat.len() - 1],
+        percentile(&seq, 0.5),
+        seq[seq.len() - 1],
+    );
+    eprintln!(
+        "najgorszy: {} – {:.1} ms; niedobory {underruns}",
+        worst.1, worst.0
+    );
+    let ok = report(
+        "opoznienie zakresy i sekwencja (wirtualne, maks.)",
+        lat[lat.len() - 1],
+        "ms",
+        SEEK_BUDGET_MS,
+    );
+    report(
+        "opoznienie zakresy i sekwencja (wirtualne, mediana)",
+        percentile(&lat, 0.5),
+        "ms",
+        SEEK_BUDGET_MS,
+    );
+    report("pierwszy dzwiek sekwencji (wirtualne)", first, "ms", 100.0);
+    assert!(ok, "przekroczony budżet: {} {:.1} ms", worst.1, worst.0);
+}
+
 #[test]
 #[ignore = "pomiar CPU – scripts\\perf-budgets.ps1"]
 fn budzet_cpu_tempo_urzadzenie_wirtualne() {

@@ -24,8 +24,9 @@ pub use decode::{
     Backend, DecodeError, DecodedAudio, MediaKind, StreamInfo,
 };
 pub use engine::{
-    OutputKind, OutputStatus, PlaybackState, Player, PlayerConfig, PlayerEvent, PlayerStatus,
-    Renderer,
+    OutputKind, OutputStatus, PlaybackMode, PlaybackState, Player, PlayerConfig, PlayerEvent,
+    PlayerStatus, RangePlan, RangeStatus, Renderer, SegmentSource, SeqPos, SeqSegment,
+    SequenceError, SequenceLayout, SequenceStatus, SharedStream,
 };
 pub use format::AudioFormat;
 pub use memory::MemoryStream;

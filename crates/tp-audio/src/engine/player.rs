@@ -9,6 +9,10 @@
 //! Player → wątek renderujący: kanał `mpsc` (wątek renderujący nie jest czasu
 //! rzeczywistego). Pauza i tempo idą atomikami prosto do callbacku/renderera.
 //! Wątek renderujący → callback: kolejka SPSC bez blokad i alokacji.
+//!
+//! Tryby ([`PlaybackMode`]): plik według harmonogramu, wybrane zakresy (dwuklik na części,
+//! zaznaczenie części i pauz – [`Player::play_ranges`]) i sekwencja segmentów z różnych
+//! nagrań ([`Player::load_sequence`], dekodowanie w tle w wątku `tp-audio-seqload`).
 
 use std::path::Path;
 use std::sync::atomic::Ordering;
@@ -20,11 +24,14 @@ use std::time::{Duration, Instant};
 use tp_core::schedule::{Schedule, TimeBase};
 
 use super::output::{self, OpenError, OutputHandle, OutputKind};
+use super::ranges::RangePlan;
 use super::reader::MAX_CHANNELS;
 use super::resample::Resampler;
 use super::rt::{out_state, Block, BlockWriter, Shared, NO_GEN};
+use super::sequence::{SeqPos, SeqSegment, SequenceError, SequenceLayout};
 use super::stretch::{clamp_tempo, Renderer, ScheduleSwap};
-use crate::decode::{AudioStream, DecodeError, StreamInfo};
+use crate::decode::{AudioStream, Backend, DecodeError, StreamInfo};
+use crate::format::AudioFormat;
 
 /// Ustawienia odtwarzacza.
 #[derive(Clone, Debug)]
@@ -52,10 +59,46 @@ impl Default for PlayerConfig {
 pub enum PlaybackState {
     /// Nic nie wczytano.
     Empty,
+    /// Pauza – także po dojściu do końca zakresu ([`PlayerEvent::RangeEnded`]).
     Paused,
     Playing,
-    /// Odtworzono do końca harmonogramu.
+    /// Odtworzono do końca harmonogramu (albo sekwencji).
     Ended,
+}
+
+/// Co gra odtwarzacz.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PlaybackMode {
+    /// Nagranie według harmonogramu (także gdy nic nie wczytano).
+    File,
+    /// Tylko wybrane zakresy ([`Player::play_ranges`]) – dwuklik na części albo zaznaczenie;
+    /// po ostatnim pauza z kursorem na jego końcu. Działa też na osi sekwencji.
+    Ranges,
+    /// Sekwencja segmentów z różnych nagrań (linia szczegółowa).
+    Sequence,
+}
+
+/// Który z wybranych zakresów gra ([`Player::play_ranges`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RangeStatus {
+    /// Indeks w [`Player::ranges`] (posortowane, nakładające się złączone).
+    pub index: usize,
+    /// Liczba zakresów.
+    pub count: usize,
+    /// Ten zakres (czas harmonogramu, w sekwencji – osi sekwencji).
+    pub start: u64,
+    pub end: u64,
+}
+
+/// Stan sekwencji do UI (kursor na linii szczegółowej i na widmie nagrania).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SequenceStatus {
+    /// Indeks segmentu, który gra (albo po którym trwa przerwa).
+    pub segment: usize,
+    /// Pozycja w źródle tego segmentu (ramki źródła, jego częstotliwość).
+    pub source_frame: u64,
+    /// Trwa przerwa po segmencie.
+    pub in_gap: bool,
 }
 
 /// Stan wyjścia audio.
@@ -94,19 +137,35 @@ pub enum PlayerEvent {
     SeekCompleted {
         latency: Duration,
     },
+    /// Zakresy ([`Player::play_ranges`]) odegrane do końca: stan [`PlaybackState::Paused`],
+    /// pozycja = `end` (koniec ostatniego zakresu), tryb wraca do pliku/sekwencji (zwykłe
+    /// PLAY gra dalej od `end`). `start` – początek pierwszego zakresu.
+    RangeEnded {
+        start: u64,
+        end: u64,
+    },
+    /// Sekwencja odegrana do końca (stan [`PlaybackState::Ended`]; PLAY – od początku).
+    SequenceEnded,
 }
 
 /// Migawka stanu do UI.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PlayerStatus {
     pub state: PlaybackState,
-    /// Pozycja w czasie harmonogramu (ramki źródła).
+    pub mode: PlaybackMode,
+    /// Pozycja w czasie harmonogramu (ramki źródła); w sekwencji – na osi sekwencji.
     pub position: u64,
-    /// Pozycja w oryginalnym nagraniu (kursor na widmie).
+    /// Pozycja w oryginalnym nagraniu (kursor na widmie); w sekwencji – w źródle bieżącego
+    /// segmentu (jak `sequence.source_frame`).
     pub source_position: u64,
-    /// Długość harmonogramu w ramkach.
+    /// Długość harmonogramu (albo sekwencji) w ramkach.
     pub duration: u64,
+    /// Częstotliwość ramek `position`/`duration` (w sekwencji – osi sekwencji).
     pub sample_rate: u32,
+    /// Który wybrany zakres gra (tylko w trybie zakresów).
+    pub range: Option<RangeStatus>,
+    /// Stan sekwencji (tylko w trybie sekwencji, `None` dla pustej).
+    pub sequence: Option<SequenceStatus>,
     pub tempo: f64,
     pub output: OutputStatus,
     /// Opóźnienie ostatniego przeskoku: polecenie → pierwsza próbka w buforze urządzenia.
@@ -119,8 +178,7 @@ pub struct PlayerStatus {
 
 enum Command {
     Load {
-        stream: Box<dyn AudioStream>,
-        schedule: Arc<Schedule>,
+        renderer: Box<Renderer>,
         epoch: u32,
         gen: u32,
         start: u64,
@@ -128,10 +186,25 @@ enum Command {
     Unload {
         gen: u32,
     },
+    /// Nowy harmonogram; `plan` – plan zakresów przeniesiony na nowy harmonogram i czas planu,
+    /// od którego grać (przeskok).
     SetSchedule {
         schedule: Arc<Schedule>,
         epoch: u32,
         gen: u32,
+        plan: Option<(Arc<RangePlan>, u64)>,
+    },
+    SetSequence {
+        layout: Arc<SequenceLayout>,
+        epoch: u32,
+        gen: u32,
+    },
+    /// Początek albo koniec trybu zakresów; `pos` w czasie nowej osi (planu albo harmonogramu).
+    SetRanges {
+        plan: Option<Arc<RangePlan>>,
+        epoch: u32,
+        gen: u32,
+        pos: u64,
     },
     Seek {
         gen: u32,
@@ -141,19 +214,77 @@ enum Command {
     Shutdown,
 }
 
+/// Najwięcej zapamiętanych osi czasu (pozycje bloków z kolejki w starszym czasie).
+const KEEP_EPOCHS: usize = 4;
+
+/// Oś czasu bloków jednej epoki: harmonogram (w sekwencji – zbudowany z układu), układ
+/// sekwencji i plan zakresów. Bloki z kolejki niosą numer epoki i pozycję na jej osi.
+#[derive(Clone)]
+struct Axis {
+    epoch: u32,
+    schedule: Arc<Schedule>,
+    layout: Option<Arc<SequenceLayout>>,
+    plan: Option<Arc<RangePlan>>,
+}
+
+impl Axis {
+    /// Czas renderera (planu albo harmonogramu) dla czasu harmonogramu `t`.
+    fn axis_time(&self, t: u64) -> u64 {
+        self.plan
+            .as_ref()
+            .map_or(t, |p| p.to_plan(t).unwrap_or_else(|| p.next_at_or_after(t)))
+    }
+
+    /// Czas harmonogramu dla czasu renderera `u`.
+    fn base_time(&self, u: u64) -> u64 {
+        self.plan.as_ref().map_or(u, |p| p.to_schedule(u))
+    }
+}
+
 struct Media {
     info: StreamInfo,
-    /// Ostatnie harmonogramy (epoch, harmonogram); ostatni = bieżący.
-    schedules: Vec<(u32, Arc<Schedule>)>,
+    /// Ostatnie osie czasu; ostatnia = bieżąca.
+    axes: Vec<Axis>,
 }
 
 impl Media {
+    fn cur(&self) -> &Axis {
+        self.axes.last().expect("co najmniej jedna oś czasu")
+    }
+
     fn schedule(&self) -> &Arc<Schedule> {
-        &self
-            .schedules
-            .last()
-            .expect("co najmniej jeden harmonogram")
-            .1
+        &self.cur().schedule
+    }
+
+    fn layout(&self) -> Option<&Arc<SequenceLayout>> {
+        self.cur().layout.as_ref()
+    }
+
+    fn plan(&self) -> Option<&Arc<RangePlan>> {
+        self.cur().plan.as_ref()
+    }
+
+    fn push(&mut self, axis: Axis) {
+        self.axes.push(axis);
+        if self.axes.len() > KEEP_EPOCHS {
+            self.axes.remove(0);
+        }
+    }
+
+    /// Czas harmonogramu bieżącej osi dla pozycji `pos` bloku z epoki `ep`.
+    fn map_position(&self, ep: u16, pos: u64) -> u64 {
+        let cur = self.cur();
+        let Some(old) = self.axes.iter().rev().find(|a| epoch16(a.epoch) == ep) else {
+            return pos;
+        };
+        let base = old.base_time(pos);
+        if old.epoch == cur.epoch || Arc::ptr_eq(&old.schedule, &cur.schedule) {
+            return base;
+        }
+        match (&old.layout, &cur.layout) {
+            (Some(o), Some(c)) => o.map_time(c, base),
+            _ => cur.schedule.to_schedule(old.schedule.to_source(base)),
+        }
     }
 }
 
@@ -165,7 +296,7 @@ struct Pending {
     measure: bool,
 }
 
-/// Odtwarzacz jednego nagrania według harmonogramu.
+/// Odtwarzacz: nagranie według harmonogramu, zakres albo sekwencja segmentów.
 pub struct Player {
     shared: Arc<Shared>,
     tx: Sender<Command>,
@@ -176,6 +307,8 @@ pub struct Player {
     pending: Option<Pending>,
     last_latency: Option<Duration>,
     log: Vec<PlayerEvent>,
+    /// Zdarzenie końca sekwencji już wysłane (do następnego przeskoku).
+    seq_end_reported: bool,
 }
 
 impl Default for Player {
@@ -209,6 +342,7 @@ impl Player {
             pending: None,
             last_latency: None,
             log: Vec::new(),
+            seq_end_reported: false,
         }
     }
 
@@ -232,13 +366,124 @@ impl Player {
     ) -> StreamInfo {
         let info = stream.info().clone();
         let schedule = Arc::new(schedule);
+        let renderer = Renderer::new(stream, schedule.clone());
+        self.begin_load(info.clone(), schedule, None, renderer, start);
+        info
+    }
+
+    /// Wczytuje sekwencję segmentów z różnych nagrań (linia szczegółowa) i ustawia ją w
+    /// pauzie w miejscu `start`. Pliki są otwierane tutaj (błąd od razu, z numerem
+    /// segmentu), dekodowane w tle w wątku `tp-audio-seqload` – najpierw fragment przy
+    /// `start`.
+    ///
+    /// Od tej chwili pozycja, długość, [`Player::seek`], „Pomiń pauzę” (przerwa po
+    /// segmencie), „Pomiń ścieżkę”/„Poprzedni” (następny/poprzedni segment), ±N s i zakresy
+    /// działają na osi sekwencji ([`SequenceLayout`]).
+    pub fn load_sequence(
+        &mut self,
+        segments: &[SeqSegment],
+        start: SeqPos,
+    ) -> Result<Arc<SequenceLayout>, SequenceError> {
+        let layout = SequenceLayout::build(segments)?;
+        self.load_layout(layout.clone(), start);
+        Ok(layout)
+    }
+
+    /// Zmienia listę segmentów w trakcie (dodanie, usunięcie, zmiana kolejności, inne
+    /// przerwy). Jeśli zmiana nie dotyczy miejsca, które właśnie gra, dźwięk idzie dalej bez
+    /// przerwy (pozycja przesuwa się razem z grającym segmentem); w przeciwnym razie krótki
+    /// przeskok w to samo miejsce grającego segmentu, a gdy go usunięto – na początek
+    /// następnego. Stan (gra/pauza) zostaje; tryb zakresów się kończy. Bez wczytanej
+    /// sekwencji działa jak `load_sequence(segments, SeqPos::Time(0))`.
+    pub fn set_sequence(
+        &mut self,
+        segments: &[SeqSegment],
+    ) -> Result<Arc<SequenceLayout>, SequenceError> {
+        let Some(cur) = self.sequence().cloned() else {
+            return self.load_sequence(segments, SeqPos::Time(0));
+        };
+        let layout = cur.rebuild(segments)?;
+        if self.state() == PlaybackState::Ended {
+            self.pause();
+        }
+        if !cur.same_format(&layout) {
+            // Nowe nagranie wymaga wyższej częstotliwości albo stereo: nowy strumień, to samo
+            // miejsce (i to samo granie/pauza).
+            let t = cur.map_time(&layout, self.position());
+            self.load_layout(layout.clone(), SeqPos::Time(t));
+            return Ok(layout);
+        }
+        if let Some(p) = self.pending.as_mut() {
+            p.target = cur.map_time(&layout, p.target);
+        }
+        self.epoch += 1;
+        let epoch = self.epoch;
+        if let Some(media) = self.media.as_mut() {
+            media.push(Axis {
+                epoch,
+                schedule: Arc::new(layout.schedule()),
+                layout: Some(layout.clone()),
+                plan: None,
+            });
+            media.info.total_frames = Some(layout.len());
+        }
+        self.seq_end_reported = false;
+        let gen = self.shared.alloc_gen();
+        self.send(Command::SetSequence {
+            layout: layout.clone(),
+            epoch,
+            gen,
+        });
+        Ok(layout)
+    }
+
+    /// Bieżący układ sekwencji (`None` – nie gra sekwencja).
+    pub fn sequence(&self) -> Option<&Arc<SequenceLayout>> {
+        self.media.as_ref().and_then(Media::layout)
+    }
+
+    /// Przeskok w sekwencji (np. PLAY od znacznika na linii szczegółowej).
+    pub fn seek_seq(&mut self, pos: SeqPos) {
+        if let Some(t) = self.sequence().map(|l| l.time_of(pos)) {
+            self.seek(t);
+        }
+    }
+
+    fn load_layout(&mut self, layout: Arc<SequenceLayout>, start: SeqPos) {
+        let t = layout.time_of(start);
+        let renderer = Renderer::for_sequence(&layout, t);
+        let info = StreamInfo {
+            format: AudioFormat::Wav,
+            backend: Backend::Memory,
+            sample_rate: layout.sample_rate(),
+            channels: layout.channels(),
+            total_frames: Some(layout.len()),
+        };
+        let schedule = renderer.schedule().clone();
+        self.begin_load(info, schedule, Some(layout), renderer, t);
+    }
+
+    fn begin_load(
+        &mut self,
+        info: StreamInfo,
+        schedule: Arc<Schedule>,
+        layout: Option<Arc<SequenceLayout>>,
+        renderer: Renderer,
+        start: u64,
+    ) {
         let start = start.min(schedule.len());
         self.epoch += 1;
         let gen = self.shared.alloc_gen();
         self.media = Some(Media {
-            info: info.clone(),
-            schedules: vec![(self.epoch, schedule.clone())],
+            info,
+            axes: vec![Axis {
+                epoch: self.epoch,
+                schedule,
+                layout,
+                plan: None,
+            }],
         });
+        self.seq_end_reported = false;
         self.pending = Some(Pending {
             gen,
             target: start,
@@ -246,13 +491,11 @@ impl Player {
             measure: false,
         });
         self.send(Command::Load {
-            stream,
-            schedule,
+            renderer: Box::new(renderer),
             epoch: self.epoch,
             gen,
             start,
         });
-        info
     }
 
     /// Zamyka nagranie (cisza).
@@ -271,32 +514,60 @@ impl Player {
         self.media.as_ref().map(|m| &m.info)
     }
 
-    /// Bieżący harmonogram.
+    /// Bieżący harmonogram (w sekwencji – zbudowany z układu: segmenty i przerwy).
     pub fn schedule(&self) -> Option<&Arc<Schedule>> {
         self.media.as_ref().map(Media::schedule)
     }
 
     /// Podmienia harmonogram (zmiana długości/pominięcia pauzy, nowy próg ciszy). Jeśli
     /// zmiana nie dotyczy miejsca, które właśnie gra, odtwarzanie idzie dalej bez przerwy.
+    /// Zakresy ([`Player::play_ranges`]) przechodzą na nowy harmonogram przez czas oryginału
+    /// (z krótkim przeskokiem w to samo miejsce). W trybie sekwencji nic nie robi (harmonogram
+    /// wynika z [`Player::set_sequence`]).
     pub fn set_schedule(&mut self, schedule: Schedule) {
+        let position = self.position();
         let Some(media) = self.media.as_mut() else {
             return;
         };
+        if media.layout().is_some() {
+            return;
+        }
         let schedule = Arc::new(schedule);
         let old = media.schedule().clone();
+        let map = |t: u64| schedule.to_schedule(old.to_source(t));
+        let plan = media
+            .plan()
+            .and_then(|p| p.remap(&old, &schedule))
+            .map(Arc::new);
         if let Some(p) = self.pending.as_mut() {
-            p.target = schedule.to_schedule(old.to_source(p.target));
+            p.target = map(p.target);
         }
         self.epoch += 1;
-        media.schedules.push((self.epoch, schedule.clone()));
-        if media.schedules.len() > 4 {
-            media.schedules.remove(0);
-        }
+        media.push(Axis {
+            epoch: self.epoch,
+            schedule: schedule.clone(),
+            layout: None,
+            plan: plan.clone(),
+        });
         let gen = self.shared.alloc_gen();
+        let plan = plan.map(|p| {
+            let u = media.cur().axis_time(map(position));
+            (p, u)
+        });
+        if let Some((_, u)) = &plan {
+            let target = media.cur().base_time(*u);
+            self.pending = Some(Pending {
+                gen,
+                target,
+                at: Instant::now(),
+                measure: false,
+            });
+        }
         self.send(Command::SetSchedule {
             schedule,
             epoch: self.epoch,
             gen,
+            plan,
         });
     }
 
@@ -304,6 +575,7 @@ impl Player {
         if self.media.is_none() {
             return;
         }
+        self.pump();
         if self.state() == PlaybackState::Ended {
             self.seek(0);
         }
@@ -316,10 +588,91 @@ impl Player {
     }
 
     pub fn toggle(&mut self) {
+        self.pump();
         if self.state() == PlaybackState::Playing {
             self.pause();
         } else {
             self.play();
+        }
+    }
+
+    /// Odtwarza tylko zakres `[start, end)` (czas harmonogramu, w sekwencji – osi
+    /// sekwencji), np. dwuklik na części. Jak [`Player::play_ranges`] z jednym zakresem.
+    pub fn play_range(&mut self, start: u64, end: u64) -> bool {
+        self.play_ranges(&[(start, end)])
+    }
+
+    /// [`Player::play_range`] w ramkach oryginalnego nagrania – np. część z detekcji ciszy.
+    pub fn play_range_source(&mut self, from: u64, to: u64) -> bool {
+        match self.schedule().cloned() {
+            Some(s) => self.play_range(s.to_schedule(from), s.to_schedule(to)),
+            None => false,
+        }
+    }
+
+    /// Odtwarza tylko podane zakresy `[start, end)` (czas harmonogramu, w sekwencji – osi
+    /// sekwencji) – zaznaczone części i pauzy – od początku pierwszego. Zob.
+    /// [`Player::play_ranges_from`].
+    pub fn play_ranges(&mut self, ranges: &[(u64, u64)]) -> bool {
+        self.play_ranges_from(ranges, 0)
+    }
+
+    /// Odtwarza tylko podane zakresy, w kolejności czasu, od pierwszego zaznaczonego miejsca
+    /// nie wcześniej niż `from` (gdy za ostatnim – od początku pierwszego zakresu).
+    ///
+    /// - Zakresy sąsiadujące grają jako jeden ciągły odcinek; między niesąsiadującymi nie ma
+    ///   przerwy – następny zaczyna się od razu (wyciszenie i narastanie po 5 ms, bez
+    ///   trzasku). Pauzy grają tylko te, które są w zakresach.
+    /// - Na końcu ostatniego zakresu: pauza z kursorem dokładnie na jego końcu i zdarzenie
+    ///   [`PlayerEvent::RangeEnded`]. Przy każdym tempie 0,25–2,0× nie słychać ani jednej
+    ///   próbki zza końca ani z niezaznaczonych miejsc.
+    /// - Tempo i pauza działają normalnie; [`Player::seek`] w obrębie zakresów zostaje w
+    ///   trybie zakresów, poza nimi go kończy; „Pomiń pauzę” i „Pomiń ścieżkę” przechodzą do
+    ///   następnego zaznaczonego miejsca.
+    ///
+    /// Zakresy są sortowane i przycinane, nakładające się łączone ([`Player::ranges`]).
+    /// Zwraca `false`, gdy nic nie zostało (wtedy nic się nie zmienia).
+    pub fn play_ranges_from(&mut self, ranges: &[(u64, u64)], from: u64) -> bool {
+        let Some(media) = &self.media else {
+            return false;
+        };
+        let Some(plan) = RangePlan::new(ranges, media.schedule().len()) else {
+            return false;
+        };
+        let u = match plan.next_at_or_after(from) {
+            u if u >= plan.len() => 0,
+            u => u,
+        };
+        let t = plan.to_schedule(u);
+        self.set_plan(Some(Arc::new(plan)), t, true);
+        self.shared.playing.store(true, Ordering::Release);
+        self.send(Command::Play);
+        true
+    }
+
+    /// Zakresy trybu zakresów (posortowane, nakładające się złączone); `None` poza nim.
+    pub fn ranges(&self) -> Option<&[(u64, u64)]> {
+        self.media
+            .as_ref()
+            .and_then(Media::plan)
+            .map(|p| p.ranges())
+    }
+
+    /// Kończy tryb zakresów bez zatrzymywania: odtwarzanie pójdzie dalej normalnie od
+    /// bieżącego miejsca.
+    pub fn clear_ranges(&mut self) {
+        if self.ranges().is_some() {
+            let t = self.position();
+            self.set_plan(None, t, false);
+        }
+    }
+
+    /// Tryb odtwarzania.
+    pub fn mode(&self) -> PlaybackMode {
+        match &self.media {
+            Some(m) if m.plan().is_some() => PlaybackMode::Ranges,
+            Some(m) if m.layout().is_some() => PlaybackMode::Sequence,
+            _ => PlaybackMode::File,
         }
     }
 
@@ -334,20 +687,65 @@ impl Player {
         self.shared.tempo()
     }
 
-    /// Przeskok do czasu `t` harmonogramu.
+    /// Przeskok do czasu `t` harmonogramu (w sekwencji – osi sekwencji). W trybie zakresów:
+    /// w obrębie zakresów zostaje w nim, poza nimi go kończy.
     pub fn seek(&mut self, t: u64) {
         let Some(media) = &self.media else {
             return;
         };
-        let pos = t.min(media.schedule().len());
+        let t = t.min(media.schedule().len());
+        match media.plan().cloned() {
+            Some(p) => match p.to_plan(t).filter(|_| t < p.end()) {
+                Some(u) => self.seek_axis(u, t, true),
+                None => self.set_plan(None, t, true),
+            },
+            None => self.seek_axis(t, t, true),
+        }
+    }
+
+    /// Przeskok do czasu `u` bieżącej osi renderera (`target` – ten sam czas w harmonogramie).
+    fn seek_axis(&mut self, u: u64, target: u64, measure: bool) {
         let gen = self.shared.alloc_gen();
         self.pending = Some(Pending {
             gen,
-            target: pos,
+            target,
             at: Instant::now(),
-            measure: true,
+            measure,
         });
-        self.send(Command::Seek { gen, pos });
+        self.seq_end_reported = false;
+        self.send(Command::Seek { gen, pos: u });
+    }
+
+    /// Nowa oś: ten sam harmonogram z planem zakresów (albo bez) i przeskok do czasu `t`
+    /// harmonogramu.
+    fn set_plan(&mut self, plan: Option<Arc<RangePlan>>, t: u64, measure: bool) {
+        let Some(media) = self.media.as_mut() else {
+            return;
+        };
+        self.epoch += 1;
+        let cur = media.cur().clone();
+        let axis = Axis {
+            epoch: self.epoch,
+            plan,
+            ..cur
+        };
+        let pos = axis.axis_time(t);
+        let target = axis.base_time(pos);
+        media.push(axis.clone());
+        let gen = self.shared.alloc_gen();
+        self.pending = Some(Pending {
+            gen,
+            target,
+            at: Instant::now(),
+            measure,
+        });
+        self.seq_end_reported = false;
+        self.send(Command::SetRanges {
+            plan: axis.plan,
+            epoch: self.epoch,
+            gen,
+            pos,
+        });
     }
 
     /// Przeskok do miejsca oryginalnego nagrania (klik na widmie).
@@ -357,24 +755,38 @@ impl Player {
         }
     }
 
-    /// „Pomiń pauzę” – tylko w trakcie pauzy. Zwraca, czy był przeskok.
+    /// W trybie zakresów: przeskok do pierwszego zaznaczonego miejsca od `t` (za ostatnim
+    /// zakresem – jego koniec, czyli koniec trybu zakresów). Poza nim zwykły przeskok.
+    fn seek_selected(&mut self, t: u64) {
+        match self.media.as_ref().and_then(Media::plan).cloned() {
+            Some(p) => {
+                let u = p.next_at_or_after(t);
+                self.seek_axis(u, p.to_schedule(u), true);
+            }
+            None => self.seek(t),
+        }
+    }
+
+    /// „Pomiń pauzę” – tylko w trakcie pauzy (w sekwencji – przerwy po segmencie; w trybie
+    /// zakresów – do następnego zaznaczonego miejsca za pauzą). Zwraca, czy był przeskok.
     pub fn skip_pause(&mut self) -> bool {
         let Some(s) = self.schedule().cloned() else {
             return false;
         };
         match s.skip_pause_target(self.position()) {
             Some(t) => {
-                self.seek(t);
+                self.seek_selected(t);
                 true
             }
             None => false,
         }
     }
 
-    /// „Pomiń ścieżkę” – początek następnego fragmentu z dźwiękiem.
+    /// „Pomiń ścieżkę” – początek następnego fragmentu z dźwiękiem (w sekwencji – segmentu;
+    /// w trybie zakresów – następne zaznaczone miejsce od tego fragmentu).
     pub fn skip_sound(&mut self) {
         if let Some(s) = self.schedule().cloned() {
-            self.seek(s.next_sound_target(self.position()));
+            self.seek_selected(s.next_sound_target(self.position()));
         }
     }
 
@@ -394,47 +806,55 @@ impl Player {
         }
     }
 
-    /// Pozycja w czasie harmonogramu (to, co słychać; po przeskoku – jego cel).
+    /// Pozycja w czasie harmonogramu, w sekwencji – osi sekwencji (to, co słychać; po
+    /// przeskoku – jego cel). Także w trybie zakresów to czas harmonogramu (kursor na widmie).
     pub fn position(&self) -> u64 {
         let Some(media) = &self.media else {
             return 0;
         };
-        let cur = media.schedule();
+        let len = media.schedule().len();
         if let Some(p) = &self.pending {
             if self.shared.cur_gen.load(Ordering::Acquire) < p.gen {
-                return p.target.min(cur.len());
+                return p.target.min(len);
             }
         }
         let (ep, pos) = self.shared.position();
-        let (cur_epoch, _) = media.schedules.last().expect("harmonogram");
-        if ep == epoch16(*cur_epoch) {
-            return pos.min(cur.len());
-        }
-        match media.schedules.iter().find(|(e, _)| epoch16(*e) == ep) {
-            Some((_, old)) => cur.to_schedule(old.to_source(pos)),
-            None => pos.min(cur.len()),
-        }
+        media.map_position(ep, pos).min(len)
     }
 
-    /// Pozycja w oryginalnym nagraniu.
+    /// Pozycja w oryginalnym nagraniu (w sekwencji – w źródle bieżącego segmentu).
     pub fn source_position(&self) -> u64 {
-        self.schedule().map_or(0, |s| s.to_source(self.position()))
+        let t = self.position();
+        match self.sequence() {
+            Some(l) => l.locate(t).map_or(0, |loc| loc.source_frame),
+            None => self.schedule().map_or(0, |s| s.to_source(t)),
+        }
     }
 
     pub fn state(&self) -> PlaybackState {
-        if self.media.is_none() {
+        let Some(media) = &self.media else {
             return PlaybackState::Empty;
-        }
-        let cur = self.shared.cur_gen.load(Ordering::Acquire);
-        let pending = self.pending.as_ref().is_some_and(|p| cur < p.gen);
-        if !pending && cur != NO_GEN && self.shared.ended_gen.load(Ordering::Acquire) == cur {
-            return PlaybackState::Ended;
+        };
+        if self.reached_end() {
+            // Koniec zakresów to pauza (UI dostaje `RangeEnded` przy najbliższym `status`).
+            return if media.plan().is_some() {
+                PlaybackState::Paused
+            } else {
+                PlaybackState::Ended
+            };
         }
         if self.shared.playing.load(Ordering::Acquire) {
             PlaybackState::Playing
         } else {
             PlaybackState::Paused
         }
+    }
+
+    /// Ostatni blok bieżącej generacji (koniec harmonogramu albo planu zakresów) już zagrał.
+    fn reached_end(&self) -> bool {
+        let cur = self.shared.cur_gen.load(Ordering::Acquire);
+        let pending = self.pending.as_ref().is_some_and(|p| cur < p.gen);
+        !pending && cur != NO_GEN && self.shared.ended_gen.load(Ordering::Acquire) == cur
     }
 
     /// Migawka stanu (odbiera też zdarzenia z wątku audio).
@@ -444,12 +864,38 @@ impl Player {
             .schedule()
             .map_or((0, 0), |s| (s.len(), s.sample_rate()));
         let dev_ns = self.shared.device_latency_ns.load(Ordering::Relaxed);
+        let position = self.position();
+        let loc = self.sequence().and_then(|l| l.locate(position));
+        let source_position = match (loc, self.sequence()) {
+            (Some(l), _) => l.source_frame,
+            (None, Some(_)) => 0,
+            (None, None) => self.schedule().map_or(0, |s| s.to_source(position)),
+        };
+        let range = self.media.as_ref().and_then(Media::plan).map(|p| {
+            let index = p
+                .to_plan(position)
+                .map_or(p.ranges().len() - 1, |u| p.index_at(u));
+            let (start, end) = p.ranges()[index];
+            RangeStatus {
+                index,
+                count: p.ranges().len(),
+                start,
+                end,
+            }
+        });
         PlayerStatus {
             state: self.state(),
-            position: self.position(),
-            source_position: self.source_position(),
+            mode: self.mode(),
+            position,
+            source_position,
             duration,
             sample_rate,
+            range,
+            sequence: loc.map(|l| SequenceStatus {
+                segment: l.segment,
+                source_frame: l.source_frame,
+                in_gap: l.in_gap,
+            }),
             tempo: self.tempo(),
             output: self.output_status(),
             last_seek_latency: self.last_latency,
@@ -476,7 +922,8 @@ impl Player {
         }
     }
 
-    /// Odbiera zdarzenia z wątku i rozlicza zakończone przeskoki (pomiar opóźnienia).
+    /// Odbiera zdarzenia z wątku, rozlicza zakończone przeskoki (pomiar opóźnienia) oraz
+    /// koniec zakresów i sekwencji.
     fn pump(&mut self) {
         while let Ok(e) = self.events.try_recv() {
             self.log.push(e);
@@ -493,6 +940,26 @@ impl Player {
                 }
                 self.pending = None;
             }
+        }
+        if !self.reached_end() {
+            return;
+        }
+        let Some(media) = &self.media else {
+            return;
+        };
+        let (plan, sequence) = (media.plan().cloned(), media.layout().is_some());
+        if let Some(p) = plan {
+            // Koniec zakresów: pauza z kursorem na końcu ostatniego; renderer przygotowuje
+            // dalszy ciąg bez planu, więc zwykłe PLAY od razu gra dalej.
+            self.shared.playing.store(false, Ordering::Release);
+            self.set_plan(None, p.end(), false);
+            self.log.push(PlayerEvent::RangeEnded {
+                start: p.start(),
+                end: p.end(),
+            });
+        } else if sequence && !self.seq_end_reported {
+            self.seq_end_reported = true;
+            self.log.push(PlayerEvent::SequenceEnded);
         }
     }
 
@@ -668,13 +1135,12 @@ impl Worker {
     fn handle(&mut self, cmd: Command) -> bool {
         match cmd {
             Command::Load {
-                stream,
-                schedule,
+                renderer,
                 epoch,
                 gen,
                 start,
             } => {
-                let mut r = Renderer::new(stream, schedule);
+                let mut r = *renderer;
                 r.set_tempo(self.shared.tempo());
                 r.seek(start);
                 let rate = r.sample_rate();
@@ -707,6 +1173,20 @@ impl Worker {
                 schedule,
                 epoch,
                 gen,
+                plan: Some((plan, pos)),
+            } => {
+                if let Some(r) = self.renderer.as_mut() {
+                    r.set_tempo(self.shared.tempo());
+                    r.replace_schedule(schedule, Some(plan), pos);
+                    self.epoch = epoch;
+                    self.begin_gen(gen);
+                }
+            }
+            Command::SetSchedule {
+                schedule,
+                epoch,
+                gen,
+                plan: None,
             } => {
                 let playing_pos = self.playing_position();
                 if let Some(r) = self.renderer.as_mut() {
@@ -720,6 +1200,34 @@ impl Worker {
                             self.begin_gen(gen);
                         }
                     }
+                }
+            }
+            Command::SetSequence { layout, epoch, gen } => {
+                let playing_pos = self.playing_position();
+                if let Some(r) = self.renderer.as_mut() {
+                    match r.apply_sequence(layout, playing_pos) {
+                        ScheduleSwap::Seamless => {
+                            self.rendered_end = r.is_finished();
+                            self.epoch = epoch;
+                        }
+                        ScheduleSwap::Seeked(_) => {
+                            self.epoch = epoch;
+                            self.begin_gen(gen);
+                        }
+                    }
+                }
+            }
+            Command::SetRanges {
+                plan,
+                epoch,
+                gen,
+                pos,
+            } => {
+                if let Some(r) = self.renderer.as_mut() {
+                    r.set_tempo(self.shared.tempo());
+                    r.set_ranges(plan, pos);
+                    self.epoch = epoch;
+                    self.begin_gen(gen);
                 }
             }
             Command::Seek { gen, pos } => {
@@ -964,6 +1472,9 @@ impl Worker {
         }
         if let Some(e) = r.take_error() {
             let _ = self.ev.send(PlayerEvent::DecodeError(e.to_string()));
+        }
+        for e in r.take_sequence_errors() {
+            let _ = self.ev.send(PlayerEvent::DecodeError(e));
         }
     }
 
