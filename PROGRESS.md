@@ -71,13 +71,12 @@
   - [ ] Uwagi autora po teście 1.1 w oknie (10.12.2026, PLAN.md §13 „Uwagi autora po teście 1.1 w oknie”, 11 punktów)
     - [ ] Runda 1: widmo i wydajność (uwagi 7–11) – `ui-dev`, high
     - [ ] Ikony przycisków 1.1 – `designer`, medium
-    - [ ] Opisy części – dane i przerwy w linii (0,5 s, wyłączanie) – `rust-dev`, medium
+    - [ ] Opisy części – dane – `rust-dev`, medium
     - [ ] Runda 2: panele, Ustawienia, przerwy, opisy w UI (uwagi 1–6) – `ui-dev`, medium
     - [ ] Tłumaczenia nowych tekstów – `translator`, medium; pełne testy
   - [ ] Wydanie 1.1.0 i test aktualizacji
 
 ## Decyzje autora (10.12.2026)
-- Przerwy w linii szczegółowej (10.12.2026, PLAN.md §13 uwaga 12): między częściami domyślnie **0,5 s**, edytowalne i wyłączane jak pauzy na widmie (etykieta i „×”). Zastępuje wcześniejszą propozycję „przerwa = zaznaczona pauza albo 0”.
 - Uwagi po teście 1.1 w oknie (10.12.2026): 11 punktów w PLAN.md §13. Przeciąganie po „Wykryj części”: każda wykryta część osobno, a wykryta część złożona z kilku mniejszych przechodzi jako cała grupa (decyzja autora).
 - Wersja 1.1 (Faza 9, PLAN.md §13): autor w „O programie” – **Mariusz Kolasiński**; przewijanie klikiem na **linijce czasu** (klik w widmo zaznacza część); linia szczegółowa przyjmuje części **z różnych nagrań**, zapis z playlistą i cofanie Ctrl+Z; nowy wygląd – **najpierw 3 makiety** w Canva do wyboru.
 - Okno konsoli przy starcie (błąd 1.0.0/1.0.1: `teacherplay-app.exe` z podsystemem konsoli): poprawka **tylko w wersji 1.1**, bez osobnego wydania 1.0.2 (decyzja autora 10.12.2026).

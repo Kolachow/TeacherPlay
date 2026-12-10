@@ -434,7 +434,7 @@ Legenda effort: **low** mechaniczne (szkielety, konfiguracja, tłumaczenia wedł
 | | Poprawki z przeglądu 1.1 w UI (W1 usuwanie nagrania użytego w linii i listach, W2 sonda treści przy imporcie, D3, D4) | `rust-dev` | Opus 5.5 | high |
 | | Uwagi autora po teście 1.1: widmo i wydajność (§13 uwagi 7–11) | `ui-dev` | Opus 5.5 | high |
 | | Ikony przycisków 1.1 (zapis, otwórz, koło zębate i inne) | `designer` | Opus 5.5 | medium |
-| | Opisy części na widmie – dane (migracja, cofanie, eksport; przerwy w linii 0,5 s z włączaniem i wyłączaniem) | `rust-dev` | Opus 5.5 | medium |
+| | Opisy części na widmie – dane (migracja, cofanie, eksport) | `rust-dev` | Opus 5.5 | medium |
 | | Uwagi autora po teście 1.1: panele, Ustawienia, przerwy, opisy w UI (§13 uwagi 1–6) | `ui-dev` | Opus 5.5 | medium |
 | | Tłumaczenia tekstów z uwag po teście 1.1 | `translator` | Opus 5.5 | medium |
 | | Wydanie 1.1.0: build, podpis, publikacja, test aktualizacji 1.0.x → 1.1.0 | `release-eng` + autor | Opus 5.5 | medium |
@@ -624,7 +624,7 @@ Uwagi autora po teście wersji 1.0. Zmieniają §1 (punkt 5), §5 (obsługa widm
 - **Pojedynczy klik** na części z dźwiękiem zaznacza całą część (wyróżnienie, bez przewijania).
 - **Zaznaczanie wielu elementów** (decyzja autora 10.12.2026): zaznaczać można **części i pauzy**. **Ctrl+klik** dodaje lub usuwa z zaznaczenia pojedynczą część albo pauzę (tak odznacza się zbędne części i pauzy); **Shift+klik** zaznacza zakres od ostatnio klikniętego elementu do klikniętego (włącznie, części i pauzy pomiędzy). Zwykły klik bez klawiszy zostawia zaznaczony tylko kliknięty element (klik na liczbie długości pauzy nadal ją edytuje).
 - **Dwie właściwości zaznaczenia** (obie obowiązują):
-  1. **Dodanie do linii szczegółowej:** zaznaczone części można razem dodać do linii szczegółowej (przeciągnięcie lub menu kontekstowe), w kolejności z nagrania, jako jeden krok Ctrl+Z. Przerwa po części: domyślnie 0,5 s, edytowalna i wyłączana (decyzja autora, uwaga 12 niżej; zastąpiła propozycję „zaznaczona pauza albo 0”).
+  1. **Dodanie do linii szczegółowej:** zaznaczone części można razem dodać do linii szczegółowej (przeciągnięcie lub menu kontekstowe), w kolejności z nagrania, jako jeden krok Ctrl+Z. Przerwa po części = długość zaznaczonej pauzy za nią, a 0, gdy ta pauza jest odznaczona (propozycja koordynatora).
   2. **Odtwarzanie tylko zaznaczenia:** gdy na widmie jest zaznaczenie, PLAY odtwarza **tylko zaznaczone części i pauzy** w kolejności z nagrania; odznaczona pauza między częściami jest pomijana (następna część zaczyna się od razu, bez trzasku); zatrzymanie dokładnie na końcu ostatniego zaznaczonego elementu. Zaznaczenie usuwa Esc albo klik na linijce czasu (przewinięcie) – wtedy PLAY znów gra całe nagranie. Zaznaczenie jest częścią stanu widoku (wraca po restarcie).
 - **Przewijanie** w dowolne miejsce: klik na **linijce czasu** nad widmem.
 - **Dwuklik** na części odtwarza tylko tę część i zatrzymuje się na pauzie po niej (dokładnie na końcu części, przy każdym tempie 0,25–2,0×). Linię szczegółową otwiera się teraz przeciągnięciem części albo z menu kontekstowego („Dodaj do linii szczegółowej”).
@@ -668,7 +668,6 @@ Uwagi autora po teście wersji 1.0. Zmieniają §1 (punkt 5), §5 (obsługa widm
 9. Po „Wykryj części” każda wykryta część jest osobno zaznaczona i gotowa do przeciągnięcia. Przeciągnięcie jednej z nich przenosi do linii szczegółowej tylko ją, ale w całości: gdy wykryta część składa się z kilku mniejszych części, przechodzi cała grupa (decyzja autora). Propozycje koordynatora: wszystkie naraz przez Ctrl+przeciągnięcie albo menu „Dodaj zaznaczone do linii szczegółowej”; w linii szczegółowej grupa jest jednym blokiem od początku pierwszej do końca ostatniej części grupy, z pauzami wewnątrz w oryginalnej długości.
 10. Klik na jedynej zaznaczonej części ją odznacza. Przy wielu zaznaczonych obowiązują zasady Ctrl+klik i Shift+klik.
 11. Widmo można przybliżać (rozciągać); wtedy pod widmem pojawia się poziomy suwak do przewijania. Propozycja koordynatora: w trakcie odtwarzania widok podąża za kursorem, dopóki użytkownik sam nie przewinie.
-12. **Przerwy w linii szczegółowej (decyzja autora, zastępuje wcześniejszą propozycję „przerwa = zaznaczona pauza albo 0”):** między każdymi dwiema częściami (blokami) w linii szczegółowej jest pauza o domyślnej długości **0,5 s**. Jej długość można edytować albo ją wyłączyć, tak jak pauzy na widmie wyżej (etykieta długości i „×”); wyłączoną pauzę można włączyć z powrotem z poprzednią długością. Zmiany cofa Ctrl+Z i są zapisywane z linią, w zapisanych listach fragmentów i w eksporcie `.tpplaylist`.
 
 **Kryteria akceptacji uwag po teście**
 - Maksymalizacja, przywrócenie i przeciąganie krawędzi okna w trakcie odtwarzania 60-minutowego nagrania: żadna klatka dłuższa niż 100 ms, program odpowiada od razu.
