@@ -378,3 +378,6 @@ history-detail-list-remove = elenco frammenti eliminato
 history-detail-list-replace = elenco frammenti sostituito
 history-detail-list-move = elenco frammenti spostato
 history-detail-list-load = elenco frammenti caricato
+history-part-note-set = Part description
+history-part-note-edit = Edit part description
+history-part-note-remove = Remove part description

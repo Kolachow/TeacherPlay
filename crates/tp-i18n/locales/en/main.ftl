@@ -376,3 +376,6 @@ history-detail-list-remove = fragment list deleted
 history-detail-list-replace = fragment list replaced
 history-detail-list-move = fragment list moved
 history-detail-list-load = fragment list loaded
+history-part-note-set = Part description
+history-part-note-edit = Edit part description
+history-part-note-remove = Remove part description

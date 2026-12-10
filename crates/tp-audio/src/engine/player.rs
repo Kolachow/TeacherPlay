@@ -158,6 +158,10 @@ pub struct PlayerStatus {
     /// Pozycja w oryginalnym nagraniu (kursor na widmie); w sekwencji – w źródle bieżącego
     /// segmentu (jak `sequence.source_frame`).
     pub source_position: u64,
+    /// Chwila odczytu `position` przez urządzenie (callback, który ją zapisał); `None`, gdy
+    /// pozycja nie pochodzi z urządzenia (przeskok w toku, nic nie wczytane). UI interpoluje
+    /// kursor: `position` + (teraz − `position_at`) × tempo × `sample_rate`.
+    pub position_at: Option<Instant>,
     /// Długość harmonogramu (albo sekwencji) w ramkach.
     pub duration: u64,
     /// Częstotliwość ramek `position`/`duration` (w sekwencji – osi sekwencji).
@@ -822,6 +826,20 @@ impl Player {
         media.map_position(ep, pos).min(len)
     }
 
+    /// Chwila, w której callback urządzenia zapisał bieżącą [`Player::position`]; `None`, gdy
+    /// pozycja nie pochodzi z urządzenia (przeskok w toku, nic nie wczytane, brak callbacku).
+    pub fn position_at(&self) -> Option<Instant> {
+        self.media.as_ref()?;
+        if let Some(p) = &self.pending {
+            if self.shared.cur_gen.load(Ordering::Acquire) < p.gen {
+                return None;
+            }
+        }
+        let pos = self.shared.pos.load(Ordering::Acquire);
+        let ns = self.shared.position_ns(pos);
+        (ns > 0).then(|| self.shared.t0 + Duration::from_nanos(ns))
+    }
+
     /// Pozycja w oryginalnym nagraniu (w sekwencji – w źródle bieżącego segmentu).
     pub fn source_position(&self) -> u64 {
         let t = self.position();
@@ -865,6 +883,7 @@ impl Player {
             .map_or((0, 0), |s| (s.len(), s.sample_rate()));
         let dev_ns = self.shared.device_latency_ns.load(Ordering::Relaxed);
         let position = self.position();
+        let position_at = self.position_at();
         let loc = self.sequence().and_then(|l| l.locate(position));
         let source_position = match (loc, self.sequence()) {
             (Some(l), _) => l.source_frame,
@@ -888,6 +907,7 @@ impl Player {
             mode: self.mode(),
             position,
             source_position,
+            position_at,
             duration,
             sample_rate,
             range,

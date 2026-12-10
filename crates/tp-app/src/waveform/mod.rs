@@ -28,7 +28,6 @@ pub mod selection;
 pub mod view;
 
 use std::sync::Arc;
-use std::time::Duration;
 
 use eframe::egui::{
     self, pos2, vec2, Color32, CursorIcon, Galley, Key, PointerButton, Rect, Response, Sense,
@@ -48,15 +47,26 @@ pub use selection::{ClickKind, Selection};
 pub use view::TimeView;
 
 /// Ładunek przeciągania (egui `DragAndDrop`): zaznaczenie z widma niesione do linii
-/// szczegółowej. Same dane bierze wywołujący z [`WaveformState::selection`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct SelectionDrag;
+/// szczegółowej. Same dane bierze wywołujący z [`WaveformState::selection`]
+/// ([`Selection::detail_parts_of`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SelectionDrag {
+    /// Grupa po „Wykryj części”, z której zaczęło się przeciąganie – na linię trafia tylko
+    /// ona. `None`: całe zaznaczenie (zwykłe zaznaczenie albo Ctrl+przeciągnięcie).
+    pub group: Option<usize>,
+}
 
 /// Najmniejszy odstęp opisanych kresek linijki (px).
 const RULER_MIN_STEP_PX: f32 = 64.0;
 
 /// Wysokość wiersza etykiet długości pod widmem.
 pub const LABEL_ROW_HEIGHT: f32 = 22.0;
+/// Pasek poziomego suwaka przewijania pod etykietami (miejsce zarezerwowane zawsze, żeby
+/// widmo nie zmieniało wysokości przy przybliżaniu; suwak widać tylko po przybliżeniu).
+pub const SCROLL_ROW_HEIGHT: f32 = 12.0;
+/// Grubość toru suwaka i najwęższy uchwyt.
+const SCROLL_TRACK: f32 = 6.0;
+const SCROLL_MIN_THUMB: f32 = 24.0;
 /// Bok przycisku „×”.
 const SKIP_SIZE: f32 = 13.0;
 const LABEL_GAP: f32 = 3.0;
@@ -70,7 +80,8 @@ const MIN_PAUSE_LABEL_SPACE: f32 = 4.0;
 const SKIP_SLOP: f32 = 3.0;
 /// Szerokość pola edycji długości pauzy.
 const EDIT_WIDTH: f32 = 64.0;
-/// Po ręcznym przewinięciu/zoomie widok nie goni kursora przez tyle sekund.
+/// Po przybliżeniu (Ctrl+kółko) widok nie goni kursora przez tyle sekund; ręczne
+/// przewinięcie wyłącza podążanie do PLAY albo przewinięcia ([`WaveformState::resume_follow`]).
 const FOLLOW_PAUSE_SECS: f64 = 3.0;
 /// Przy przeskoku za kursorem kursor ląduje tyle szerokości od lewej krawędzi.
 const FOLLOW_LEAD: f64 = 0.1;
@@ -149,7 +160,8 @@ pub(crate) struct ColumnCache {
 pub struct WaveformState {
     /// Widoczny zakres. Można zmieniać z zewnątrz (skróty zoomu, przywracanie sesji).
     pub view: TimeView,
-    /// Widok przewija się za kursorem podczas odtwarzania.
+    /// Widok przewija się za kursorem podczas odtwarzania. Wyłącza je ręczne przewinięcie
+    /// (kółko, przeciąganie widma, suwak); włącza PLAY i przewinięcie odtwarzania.
     pub follow_playback: bool,
     /// Zaznaczone części i pauzy (stan widoku, zapisywany w sesji).
     pub selection: Selection,
@@ -158,11 +170,12 @@ pub struct WaveformState {
     context_segment: Option<u64>,
     cache: Option<ColumnCache>,
     last_user_view_change: f64,
-    last_width: f32,
     /// Bieżące przeciąganie po przebiegu niesie zaznaczenie (nie przewija widoku).
     carrying: bool,
     /// Ostatnia ramka wysłana z linijki (przeciąganie nie powtarza tego samego przeskoku).
     ruler_frame: Option<u64>,
+    /// Przeciąganie uchwytu suwaka: odległość wskaźnika od lewego brzegu uchwytu.
+    scroll_grab: Option<f32>,
 }
 
 impl WaveformState {
@@ -175,10 +188,16 @@ impl WaveformState {
             context_segment: None,
             cache: None,
             last_user_view_change: f64::NEG_INFINITY,
-            last_width: 800.0,
             carrying: false,
             ruler_frame: None,
+            scroll_grab: None,
         }
+    }
+
+    /// Widok znów podąża za kursorem (PLAY, przewinięcie odtwarzania, klik na linijce).
+    pub fn resume_follow(&mut self) {
+        self.follow_playback = true;
+        self.last_user_view_change = f64::NEG_INFINITY;
     }
 
     /// Usuwa zaznaczenie (Esc). `true`, gdy coś było zaznaczone.
@@ -204,14 +223,6 @@ impl WaveformState {
     /// Oddala względem środka widoku (Ctrl+−).
     pub fn zoom_out(&mut self) -> bool {
         self.view.zoom(1.0 / ZOOM_STEP, 0.5)
-    }
-
-    /// Jak często odświeżać okno podczas odtwarzania, żeby kursor przesuwał się płynnie, ale
-    /// bez zbędnych klatek: czas przesunięcia o piksel przy danym tempie, 1/60–1/4 s.
-    pub fn repaint_interval(&self, tempo: f64) -> Duration {
-        let secs_per_px =
-            self.view.visible_secs() / f64::from(self.last_width.max(1.0)) / tempo.max(0.01);
-        Duration::from_secs_f64(secs_per_px.clamp(1.0 / 60.0, 0.25))
     }
 }
 
@@ -332,26 +343,42 @@ impl<'a> Waveform<'a> {
         let height = self
             .height
             .unwrap_or_else(|| ui.available_height())
-            .max(label_row_height + ruler_height + 40.0);
-        let (rect, response) = ui.allocate_exact_size(vec2(width, height), Sense::click_and_drag());
+            .max(label_row_height + ruler_height + SCROLL_ROW_HEIGHT + 40.0);
+        let (outer, response) =
+            ui.allocate_exact_size(vec2(width, height), Sense::click_and_drag());
+        // Widmo, linijka i etykiety nad paskiem suwaka (ta sama oś czasu).
+        let rect = Rect::from_min_max(
+            outer.min,
+            pos2(outer.max.x, outer.max.y - SCROLL_ROW_HEIGHT),
+        );
+        let scroll_row = Rect::from_min_max(pos2(outer.min.x, rect.max.y), outer.max);
         let ruler = Rect::from_min_size(rect.min, vec2(width, ruler_height));
         let wave = Rect::from_min_max(
             pos2(rect.min.x, ruler.max.y),
             pos2(rect.max.x, rect.max.y - label_row_height),
         );
         let label_row = Rect::from_min_max(pos2(rect.min.x, wave.max.y), rect.max);
-        // Linijka zgłoszona po całości – ma pierwszeństwo w swoim pasku.
+        // Linijka i suwak zgłoszone po całości – mają pierwszeństwo w swoich paskach.
         let ruler_response = ui.interact(
             ruler,
             ui.scope_id().with("tp-wf-ruler"),
             Sense::click_and_drag(),
         );
-        state.last_width = width;
+        let scroll_response = (!state.view.is_full()).then(|| {
+            ui.interact(
+                scroll_row,
+                ui.scope_id().with("tp-wf-scroll"),
+                Sense::click_and_drag(),
+            )
+        });
         let mut events = Vec::new();
         let now = ui.input(|i| i.time);
         state.selection.normalize(data.segments());
 
         self.handle_ruler(ui, state, &ruler_response, rect, &mut events);
+        if let Some(r) = &scroll_response {
+            handle_scrollbar(ui, state, r, scroll_row, &mut events);
+        }
         self.handle_view_input(ui, state, &response, wave, rect, now, &mut events);
 
         // Etykiety (potrzebne do trafiania kliknięciem i do rysowania).
@@ -412,6 +439,9 @@ impl<'a> Waveform<'a> {
         let response = self.hover_feedback(ui, response, hover_hit, wave);
 
         // Rysowanie.
+        if let Some(r) = &scroll_response {
+            paint_scrollbar(ui, state, r, scroll_row);
+        }
         let painter = ui.painter_at(rect);
         self.paint_ruler(ui, state, &painter, ruler, &ruler_response);
         let selected = state.selection.indices(data.segments());
@@ -453,7 +483,7 @@ impl<'a> Waveform<'a> {
         let frame = state.view.x_to_frame(p.x, rect.left(), rect.width());
         if state.ruler_frame != Some(frame) || r.clicked() {
             state.ruler_frame = Some(frame);
-            state.last_user_view_change = f64::NEG_INFINITY;
+            state.resume_follow();
             events.push(WaveformEvent::Seek { frame });
         }
     }
@@ -541,20 +571,36 @@ impl<'a> Waveform<'a> {
         events: &mut Vec<WaveformEvent>,
     ) {
         let mut changed = false;
+        let mut scrolled = false;
         // Przeciąganie zaczęte na zaznaczonym elemencie niesie zaznaczenie do linii
         // szczegółowej; każde inne przewija widok.
         if response.drag_started_by(PointerButton::Primary) {
-            let origin = ui.input(|i| i.pointer.press_origin());
-            state.carrying = self.drag_out
-                && origin.is_some_and(|p| {
-                    wave.contains(p)
-                        && self
-                            .data
-                            .segment_index_at(state.view.x_to_frame(p.x, rect.left(), rect.width()))
-                            .is_some_and(|i| state.selection.contains(self.data.segments(), i))
-                });
-            if state.carrying {
-                egui::DragAndDrop::set_payload(ui.ctx(), SelectionDrag);
+            let (origin, ctrl) = ui.input(|i| {
+                (
+                    i.pointer.press_origin(),
+                    i.modifiers.ctrl || i.modifiers.command,
+                )
+            });
+            let segs = self.data.segments();
+            let index = origin
+                .filter(|p| wave.contains(*p))
+                .and_then(|p| {
+                    self.data.segment_index_at(state.view.x_to_frame(
+                        p.x,
+                        rect.left(),
+                        rect.width(),
+                    ))
+                })
+                .filter(|&i| state.selection.contains(segs, i));
+            state.carrying = self.drag_out && index.is_some();
+            if let Some(i) = index.filter(|_| state.carrying) {
+                // Wykryta część: tylko ona (w całości); Ctrl+przeciągnięcie – wszystkie.
+                let group = if ctrl {
+                    None
+                } else {
+                    state.selection.group_at(segs, i)
+                };
+                egui::DragAndDrop::set_payload(ui.ctx(), SelectionDrag { group });
             }
         }
         if !response.dragged() {
@@ -571,7 +617,7 @@ impl<'a> Waveform<'a> {
                 }
             } else if scroll != egui::Vec2::ZERO {
                 // Kółko (pionowe) i Shift+kółko / gest poziomy przewijają oś czasu.
-                changed |= state.view.scroll_px(scroll.x + scroll.y, rect.width());
+                scrolled |= state.view.scroll_px(scroll.x + scroll.y, rect.width());
                 ui.input_mut(|i| i.smooth_scroll_delta = egui::Vec2::ZERO);
             }
         }
@@ -580,18 +626,25 @@ impl<'a> Waveform<'a> {
         } else if response.dragged_by(PointerButton::Primary) {
             let dx = response.drag_delta().x;
             if dx != 0.0 {
-                changed |= state.view.scroll_px(dx, rect.width());
+                scrolled |= state.view.scroll_px(dx, rect.width());
             }
             ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
+        }
+        if scrolled {
+            // Użytkownik sam przewinął – widok przestaje gonić kursor (do PLAY/przewinięcia).
+            state.follow_playback = false;
+            events.push(WaveformEvent::ViewChanged);
         }
         if changed {
             state.last_user_view_change = now;
             events.push(WaveformEvent::ViewChanged);
         }
-        // Podążanie za kursorem (przeskok o stronę), chyba że użytkownik właśnie przewijał.
+        // Podążanie za kursorem (przeskok o stronę), chyba że użytkownik przewinął sam albo
+        // właśnie przybliżał.
         if self.playing
             && state.follow_playback
             && !response.dragged()
+            && state.scroll_grab.is_none()
             && now - state.last_user_view_change > FOLLOW_PAUSE_SECS
         {
             if let Some(c) = self.cursor {
@@ -615,7 +668,10 @@ impl<'a> Waveform<'a> {
     ) {
         let data = self.data;
         let full = wave.union(label_row);
-        let pointer = response.interact_pointer_pos();
+        // Pasek suwaka pod etykietami nie zaznacza (nawet gdy suwaka nie widać).
+        let pointer = response
+            .interact_pointer_pos()
+            .filter(|p| p.y <= label_row.bottom());
         let index_at = |state: &WaveformState, p: egui::Pos2| {
             data.segment_index_at(state.view.x_to_frame(p.x, full.left(), full.width()))
         };
@@ -649,8 +705,9 @@ impl<'a> Waveform<'a> {
                         index,
                         part: LabelPart::Length,
                     }) => open_editor(state, &data.segments()[index], self.sep()),
-                    // Klik na części albo pauzie zaznacza ją (bez przewijania, §13).
-                    None => {
+                    // Klik na części albo pauzie zaznacza ją (bez przewijania, §13). Drugi
+                    // klik dwukliku nie odznacza (dwuklik gra część i zostawia ją zaznaczoną).
+                    None if !response.double_clicked() => {
                         if let Some(i) = index_at(state, p) {
                             let kind = ClickKind::from_modifiers(&ui.input(|i| i.modifiers));
                             if state.selection.click(data.segments(), i, kind) {
@@ -658,6 +715,7 @@ impl<'a> Waveform<'a> {
                             }
                         }
                     }
+                    None => {}
                 }
             }
         }
@@ -1154,6 +1212,74 @@ fn open_editor(state: &mut WaveformState, seg: &DisplaySegment, sep: char) {
         invalid: false,
         just_opened: true,
     });
+}
+
+/// Tor suwaka w pasku `row` (środek paska, pełna szerokość).
+fn scroll_track(row: Rect) -> Rect {
+    Rect::from_center_size(row.center(), vec2(row.width(), SCROLL_TRACK))
+}
+
+/// Suwak pod widmem: przeciąganie uchwytu przewija, klik na torze przenosi tam uchwyt
+/// (środkiem). Ręczne przewinięcie wyłącza podążanie za kursorem.
+fn handle_scrollbar(
+    ui: &Ui,
+    state: &mut WaveformState,
+    r: &Response,
+    row: Rect,
+    events: &mut Vec<WaveformEvent>,
+) {
+    let track = scroll_track(row);
+    let (x0, x1) = state
+        .view
+        .thumb(track.left(), track.width(), SCROLL_MIN_THUMB);
+    let pointer = r.interact_pointer_pos();
+    if r.drag_started() {
+        if let Some(p) = pointer {
+            // Chwyt poza uchwytem: uchwyt skacze pod wskaźnik (środkiem) i jedzie dalej.
+            let grab = if p.x >= x0 && p.x <= x1 {
+                p.x - x0
+            } else {
+                (x1 - x0) / 2.0
+            };
+            state.scroll_grab = Some(grab);
+        }
+    }
+    if !r.dragged() {
+        state.scroll_grab = None;
+    }
+    let target = match (state.scroll_grab, pointer) {
+        (Some(grab), Some(p)) if r.dragged() => Some(p.x - grab),
+        (_, Some(p)) if r.clicked() && !(p.x >= x0 && p.x <= x1) => Some(p.x - (x1 - x0) / 2.0),
+        _ => None,
+    };
+    if r.hovered() || r.dragged() {
+        ui.ctx().set_cursor_icon(CursorIcon::Default);
+    }
+    if let Some(x) = target {
+        if state
+            .view
+            .scroll_to_thumb(x, track.left(), track.width(), SCROLL_MIN_THUMB)
+        {
+            state.follow_playback = false;
+            events.push(WaveformEvent::ViewChanged);
+        }
+    }
+}
+
+/// Tor i uchwyt suwaka (kolory z motywu: ścieżka suwaka i akcent, makieta A).
+fn paint_scrollbar(ui: &Ui, state: &WaveformState, r: &Response, row: Rect) {
+    let s = crate::style::surface(ui.ctx());
+    let track = scroll_track(row);
+    let painter = ui.painter_at(row);
+    let radius = SCROLL_TRACK / 2.0;
+    painter.rect_filled(track, radius, s.rail);
+    let (x0, x1) = state
+        .view
+        .thumb(track.left(), track.width(), SCROLL_MIN_THUMB);
+    let thumb = Rect::from_min_max(pos2(x0, track.top()), pos2(x1, track.bottom()));
+    let active = r.dragged() || r.hover_pos().is_some_and(|p| thumb.contains(p));
+    let color = if active { s.accent_text } else { s.accent };
+    painter.rect_filled(thumb, radius, color);
 }
 
 /// Kreskowanie ukośne (pauza pominięta), przycięte do prostokąta.

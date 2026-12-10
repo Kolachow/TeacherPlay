@@ -1,6 +1,7 @@
 //! Zaznaczenie części i pauz na widmie (PLAN.md §13) – czysta logika bez egui.
 //!
-//! - klik: zaznaczony zostaje tylko kliknięty element,
+//! - klik: zaznaczony zostaje tylko kliknięty element; klik na jedynym zaznaczonym
+//!   elemencie (albo jedynej grupie) odznacza go,
 //! - Ctrl+klik: dodaje albo usuwa element (tak odznacza się zbędne części i pauzy),
 //! - Shift+klik: zakres od ostatnio klikniętego elementu do klikniętego (włącznie),
 //! - Esc albo klik na linijce czasu: brak zaznaczenia.
@@ -9,6 +10,12 @@
 //! z 1.0), a nie numerem odcinka – po zmianie progu ciszy albo cofnięciu zaznaczenie wskazuje
 //! odcinki obejmujące te same chwile nagrania ([`Selection::normalize`]). Zapis w sesji:
 //! ms czasu źródła (`SessionState::selection`).
+//!
+//! Grupy (po „Wykryj części”, [`Selection::select_groups`]): każda wykryta część to grupa
+//! od początku pierwszego do końca ostatniego dźwięku; zaznaczone są wszystkie jej odcinki
+//! (PLAY gra grupy, Esc czyści). Na linię szczegółową grupa trafia jako jeden blok z pauzami
+//! wewnątrz w oryginalnej długości ([`Selection::detail_parts_of`]). Każdy klik na widmie
+//! wraca do zwykłego zaznaczenia odcinków. Grupy nie są zapisywane w sesji.
 //!
 //! Zaznaczenie ma dwie właściwości: zakresy do odtwarzania ([`Selection::engine_ranges`] →
 //! `Player::play_ranges`) i części do linii szczegółowej z przerwami
@@ -49,6 +56,8 @@ pub struct Selection {
     marks: Vec<u64>,
     /// Ostatnio kliknięty element (początek zakresu dla Shift+klik).
     anchor: Option<u64>,
+    /// Grupy po „Wykryj części”: `[start, end)` w ramkach źródła, rosnąco, rozłączne.
+    groups: Vec<(u64, u64)>,
 }
 
 fn mid(seg: &DisplaySegment) -> u64 {
@@ -82,9 +91,21 @@ impl Selection {
         let Some(seg) = segs.get(index) else {
             return false;
         };
-        let before = self.marks.clone();
+        let before = (self.marks.clone(), self.groups.len());
         let m = mid(seg);
+        // Jedyny zaznaczony element albo jedyna grupa (§13, uwaga 10).
+        let sole = match self.groups.as_slice() {
+            [] => self.indices(segs) == [index],
+            [_] => self.group_at(segs, index).is_some(),
+            _ => false,
+        };
+        // Każdy klik wraca do zwykłego zaznaczenia odcinków.
+        self.groups.clear();
         match kind {
+            ClickKind::Plain if sole => {
+                self.marks.clear();
+                self.anchor = None;
+            }
             ClickKind::Plain => {
                 self.marks = vec![m];
                 self.anchor = Some(m);
@@ -110,7 +131,38 @@ impl Selection {
                 }
             }
         }
-        self.marks != before
+        (self.marks.clone(), self.groups.len()) != before
+    }
+
+    /// Zaznacza grupy (wykryte części, `[start, end)` w ramkach źródła): każdy odcinek,
+    /// którego środek leży w grupie. Puste grupy i nakładki są pomijane.
+    pub fn select_groups(&mut self, segs: &[DisplaySegment], groups: &[(u64, u64)]) {
+        let mut g: Vec<(u64, u64)> = groups.iter().copied().filter(|(a, b)| b > a).collect();
+        g.sort_unstable();
+        g.dedup_by(|b, a| b.0 < a.1);
+        self.groups = g;
+        self.anchor = None;
+        self.marks_from_groups(segs);
+    }
+
+    fn marks_from_groups(&mut self, segs: &[DisplaySegment]) {
+        let groups = &self.groups;
+        self.marks = segs
+            .iter()
+            .map(mid)
+            .filter(|&f| groups.iter().any(|&(a, b)| f >= a && f < b))
+            .collect();
+    }
+
+    /// Zaznaczone grupy (puste, gdy zaznaczenie jest zwykłe).
+    pub fn groups(&self) -> &[(u64, u64)] {
+        &self.groups
+    }
+
+    /// Grupa, do której należy odcinek `index` (gdy zaznaczone są grupy).
+    pub fn group_at(&self, segs: &[DisplaySegment], index: usize) -> Option<usize> {
+        let f = mid(segs.get(index)?);
+        self.groups.iter().position(|&(a, b)| f >= a && f < b)
     }
 
     fn insert(&mut self, frame: u64) {
@@ -122,6 +174,7 @@ impl Selection {
     /// Usuwa zaznaczenie (Esc, klik na linijce czasu). `true`, gdy coś było zaznaczone.
     pub fn clear(&mut self) -> bool {
         self.anchor = None;
+        self.groups.clear();
         !std::mem::take(&mut self.marks).is_empty()
     }
 
@@ -131,6 +184,12 @@ impl Selection {
         if segs.is_empty() {
             self.marks.clear();
             self.anchor = None;
+            self.groups.clear();
+            return;
+        }
+        if !self.groups.is_empty() {
+            // Grupy to chwile nagrania – odcinki w nich liczone od nowa.
+            self.marks_from_groups(segs);
             return;
         }
         let snap = |f: u64| segment_index_at(segs, f).map(|i| mid(&segs[i]));
@@ -165,6 +224,7 @@ impl Selection {
         Self {
             marks,
             anchor: None,
+            groups: Vec::new(),
         }
     }
 
@@ -194,7 +254,23 @@ impl Selection {
     /// - gdy zaznaczenie obejmuje pauzy: długość zaznaczonej pauzy tuż za częścią (tak jak
     ///   gra – zmieniona albo 0 dla pominiętej), a 0, gdy ta pauza nie jest zaznaczona,
     /// - gdy są same części (także jedna): domyślna przerwa [`DEFAULT_GAP_MS`].
+    ///
+    /// Grupy: każda jako jeden blok `[start, end)` z pauzami wewnątrz w oryginalnej
+    /// długości; przerwa po bloku według tej samej zasady względem pauzy tuż za grupą.
     pub fn detail_parts(&self, segs: &[DisplaySegment]) -> Vec<(FrameRange, u32)> {
+        self.detail_parts_of(segs, None)
+    }
+
+    /// Jak [`Self::detail_parts`], ale tylko grupa `only` (przeciągnięcie jednej wykrytej
+    /// części). `only` bez grup albo spoza zakresu = całe zaznaczenie.
+    pub fn detail_parts_of(
+        &self,
+        segs: &[DisplaySegment],
+        only: Option<usize>,
+    ) -> Vec<(FrameRange, u32)> {
+        if !self.groups.is_empty() {
+            return self.group_parts(segs, only);
+        }
         let idx = self.indices(segs);
         let with_pauses = idx.iter().any(|&i| segs[i].is_pause());
         idx.iter()
@@ -211,6 +287,33 @@ impl Selection {
                         }
                         _ => 0,
                     }
+                };
+                Some((range, gap))
+            })
+            .collect()
+    }
+
+    fn group_parts(&self, segs: &[DisplaySegment], only: Option<usize>) -> Vec<(FrameRange, u32)> {
+        let idx = self.indices(segs);
+        let in_group = |i: usize| self.group_at(segs, i).is_some();
+        // Pauzy zaznaczone poza grupami (po „Wykryj części” ich nie ma – każdy klik wraca do
+        // zwykłego zaznaczenia), więc zwykle obowiązuje przerwa domyślna.
+        let with_pauses = idx.iter().any(|&i| segs[i].is_pause() && !in_group(i));
+        let pick = only.filter(|&g| g < self.groups.len());
+        self.groups
+            .iter()
+            .enumerate()
+            .filter(|(g, _)| pick.is_none_or(|p| p == *g))
+            .filter_map(|(_, &(a, b))| {
+                let range = FrameRange::new(a, b)?;
+                // Pauza tuż za grupą: pierwszy odcinek zaczynający się na jej końcu lub dalej.
+                let next = segs.iter().position(|s| s.source.start >= b);
+                let gap = match next {
+                    _ if !with_pauses => DEFAULT_GAP_MS,
+                    Some(j) if segs[j].is_pause() && idx.binary_search(&j).is_ok() => {
+                        segs[j].played_ms.min(u64::from(MAX_GAP_MS)) as u32
+                    }
+                    _ => 0,
                 };
                 Some((range, gap))
             })
@@ -275,9 +378,82 @@ mod tests {
         // Shift+klik bez poprzedniego kliknięcia = sam element.
         s.click(&d, 2, ClickKind::Range);
         assert_eq!(s.indices(&d), vec![2]);
-        // Ten sam zwykły klik drugi raz nic nie zmienia (np. dwuklik).
-        s.click(&d, 2, ClickKind::Plain);
-        assert!(!s.click(&d, 2, ClickKind::Plain));
+    }
+
+    /// Uwaga 10: klik na jedynym zaznaczonym elemencie go odznacza; przy wielu zaznaczonych
+    /// zwykły klik zostawia tylko kliknięty (Ctrl+klik i Shift+klik bez zmian).
+    #[test]
+    fn klik_na_jedynym_zaznaczonym_odznacza() {
+        let d = segs();
+        let mut s = Selection::default();
+        assert!(s.click(&d, 2, ClickKind::Plain));
+        assert!(s.click(&d, 2, ClickKind::Plain), "drugi klik odznacza");
+        assert!(s.is_empty());
+        assert!(s.click(&d, 2, ClickKind::Plain), "trzeci znów zaznacza");
+        assert_eq!(s.indices(&d), vec![2]);
+        // Wiele zaznaczonych: zwykły klik na jednym z nich zostawia tylko go.
+        s.click(&d, 4, ClickKind::Toggle);
+        assert!(s.click(&d, 4, ClickKind::Plain));
+        assert_eq!(s.indices(&d), vec![4]);
+        // Ctrl+klik na jedynym nadal go usuwa, Shift+klik na nim go zostawia.
+        s.click(&d, 4, ClickKind::Range);
+        assert_eq!(s.indices(&d), vec![4]);
+        s.click(&d, 4, ClickKind::Toggle);
+        assert!(s.is_empty());
+    }
+
+    /// Uwaga 9: grupy po „Wykryj części” – zaznaczone osobno, każda jako jeden blok na
+    /// linię (pauzy w środku w oryginalnej długości), Esc i klik wracają do zwykłego.
+    #[test]
+    fn grupy_wykrytych_czesci() {
+        let r = raw();
+        // Pauza 1 (wewnątrz grupy A) skrócona – blok na linii i tak ma ją w oryginale.
+        let o = [PauseOverride::for_segment(
+            &r[1],
+            PauseAction::Length { ms: 200 },
+        )];
+        let sch = schedule(&o);
+        let d = display_segments(&sch);
+        let mut s = Selection::default();
+        // Grupa A: części 0 i 2 z pauzą 1; grupa B: część 4.
+        s.select_groups(&d, &[(11_000, 12_000), (0, 9_000)]);
+        assert_eq!(s.groups(), &[(0, 9_000), (11_000, 12_000)]);
+        assert_eq!(s.indices(&d), vec![0, 1, 2, 4]);
+        assert_eq!(s.group_at(&d, 1), Some(0));
+        assert_eq!(s.group_at(&d, 4), Some(1));
+        assert_eq!(s.group_at(&d, 3), None);
+        // PLAY: zakresy grup (pauza w środku tak, jak gra – 0,2 s).
+        assert_eq!(
+            s.engine_ranges(&d, &sch),
+            vec![(0, 4_000), (4_000, 4_200), (4_200, 8_200), (10_200, 11_200)]
+        );
+        // Jedna grupa – jeden blok; wszystkie – dwa bloki z przerwą domyślną.
+        let a = FrameRange::new(0, 9_000).unwrap();
+        let b = FrameRange::new(11_000, 12_000).unwrap();
+        assert_eq!(s.detail_parts_of(&d, Some(1)), vec![(b, DEFAULT_GAP_MS)]);
+        assert_eq!(s.detail_parts_of(&d, Some(0)), vec![(a, DEFAULT_GAP_MS)]);
+        assert_eq!(
+            s.detail_parts(&d),
+            vec![(a, DEFAULT_GAP_MS), (b, DEFAULT_GAP_MS)]
+        );
+        assert_eq!(s.detail_parts_of(&d, Some(9)).len(), 2, "spoza – całość");
+        // Po zmianie odcinków grupy zostają (chwile nagrania).
+        let mut n = s.clone();
+        n.normalize(&d);
+        assert_eq!(n.indices(&d), vec![0, 1, 2, 4]);
+        // Zwykły klik na odcinku grupy: przy wielu grupach – tylko ten odcinek.
+        let mut c = s.clone();
+        assert!(c.click(&d, 2, ClickKind::Plain));
+        assert!(c.groups().is_empty());
+        assert_eq!(c.indices(&d), vec![2]);
+        // Jedna grupa: klik na niej odznacza (uwaga 10).
+        let mut one = Selection::default();
+        one.select_groups(&d, &[(0, 9_000)]);
+        assert!(one.click(&d, 1, ClickKind::Plain));
+        assert!(one.is_empty() && one.groups().is_empty());
+        // Esc.
+        assert!(s.clear());
+        assert!(s.groups().is_empty() && s.is_empty());
     }
 
     #[test]

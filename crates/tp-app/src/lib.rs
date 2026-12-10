@@ -11,6 +11,7 @@
 //! - [`detail`]: linia szczegółowa ze znacznikami,
 //! - [`autosplit`]: auto-podział na części (podgląd i jedna komenda),
 //! - [`panels`]: panele plików i playlist, menu kontekstowe, okna dialogowe,
+//! - [`playhead`]: płynny kursor odtwarzania (interpolacja położenia między odczytami),
 //! - [`layouts`]: trzy układy okna (Klasyczny, Studio, Lekcja) – plan rozmieszczenia,
 //! - [`layout_view`]: rysowanie układów odporne na skalowanie i długie teksty,
 //! - [`initial_language`]: język przy pierwszym uruchomieniu (z instalatora albo systemu),
@@ -32,6 +33,7 @@ pub use tp_launcher::language as initial_language;
 pub mod layout_view;
 pub mod layouts;
 pub mod panels;
+pub mod playhead;
 pub mod settings;
 pub mod style;
 pub mod theme;

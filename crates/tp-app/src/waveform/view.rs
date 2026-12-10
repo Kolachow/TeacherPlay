@@ -184,6 +184,40 @@ impl TimeView {
         *self != before
     }
 
+    /// Uchwyt poziomego suwaka przewijania na torze `[left, left + width]`: `(x0, x1)`.
+    /// Szerokość proporcjonalna do widocznej części, nie mniejsza niż `min_px`.
+    pub fn thumb(&self, left: f32, width: f32, min_px: f32) -> (f32, f32) {
+        let width = width.max(1.0);
+        let total = self.max_visible();
+        let w = ((self.visible / total) as f32 * width)
+            .max(min_px.min(width))
+            .min(width);
+        let max_start = (total - self.visible).max(0.0);
+        let frac = if max_start > 0.0 {
+            (self.start / max_start) as f32
+        } else {
+            0.0
+        };
+        let x0 = left + (width - w) * frac.clamp(0.0, 1.0);
+        (x0, x0 + w)
+    }
+
+    /// Przewija tak, żeby lewy brzeg uchwytu suwaka był w `x0` (przeciąganie uchwytu,
+    /// klik na torze). Zwraca, czy widok się zmienił.
+    pub fn scroll_to_thumb(&mut self, x0: f32, left: f32, width: f32, min_px: f32) -> bool {
+        let (a, b) = self.thumb(left, width, min_px);
+        let free = (width.max(1.0) - (b - a)).max(0.0);
+        let max_start = (self.max_visible() - self.visible).max(0.0);
+        let frac = if free > 0.0 {
+            f64::from(((x0 - left) / free).clamp(0.0, 1.0))
+        } else {
+            0.0
+        };
+        let before = *self;
+        self.set_range(frac * max_start, self.visible);
+        *self != before
+    }
+
     /// Zakres ramek do `PeakCache::query`: `(start, end)` w całych ramkach.
     pub fn query_range(&self) -> (u64, u64) {
         let s = self.start.floor().max(0.0) as u64;
@@ -278,6 +312,39 @@ mod tests {
         assert_eq!(v.start(), 0.0);
         v.center_on(5_000);
         assert_eq!(v.start(), 4_500.0);
+    }
+
+    /// Suwak pod widmem: uchwyt proporcjonalny do widocznej części, przeciąganie
+    /// uchwytu przewija od początku do końca nagrania, minimalna szerokość uchwytu.
+    #[test]
+    fn suwak_przewijania() {
+        let mut v = TimeView::new(10_000, SR);
+        assert_eq!(
+            v.thumb(0.0, 1000.0, 20.0),
+            (0.0, 1000.0),
+            "całość = pełny tor"
+        );
+        v.set_range(2_500.0, 2_500.0);
+        let (a, b) = v.thumb(0.0, 1000.0, 20.0);
+        assert!((b - a - 250.0).abs() < 1e-3, "¼ nagrania = ¼ toru");
+        assert!((a - 250.0).abs() < 1e-3, "start 2 500 z 7 500 możliwych");
+        // Przeciągnięcie uchwytu na koniec i na początek toru.
+        assert!(v.scroll_to_thumb(750.0, 0.0, 1000.0, 20.0));
+        assert_eq!(v.end(), 10_000.0);
+        assert!(v.scroll_to_thumb(-50.0, 0.0, 1000.0, 20.0));
+        assert_eq!(v.start(), 0.0);
+        assert!(!v.scroll_to_thumb(-10.0, 0.0, 1000.0, 20.0), "bez zmian");
+        // Bardzo duże przybliżenie na wąskim torze: uchwyt nie węższy niż 20 px.
+        v.set_range(0.0, 500.0);
+        assert_eq!(v.thumb(100.0, 200.0, 20.0), (100.0, 120.0));
+        v.scroll_to_thumb(280.0, 100.0, 200.0, 20.0);
+        assert_eq!(v.end(), 10_000.0);
+        assert_eq!(v.thumb(100.0, 200.0, 20.0), (280.0, 300.0));
+        let (a, b) = v.thumb(100.0, 1000.0, 20.0);
+        // Zmiana zoomu nie zmienia proporcji: uchwyt rośnie przy oddalaniu.
+        v.zoom(0.5, 0.5);
+        let (a2, b2) = v.thumb(100.0, 1000.0, 20.0);
+        assert!(b2 - a2 > b - a);
     }
 
     #[test]

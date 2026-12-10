@@ -81,6 +81,9 @@ pub(crate) struct Shared {
     pub gen_started_ns: AtomicU64,
     /// Pozycja odtwarzania: `epoch` (16 b) | czas harmonogramu w ramkach (48 b).
     pub pos: AtomicU64,
+    /// Chwila (ns od `t0`) callbacku, który zapisał `pos` (0 = jeszcze żaden). UI
+    /// interpoluje kursor między odczytami: `pos` + upływ czasu × tempo.
+    pub pos_ns: AtomicU64,
     /// Generacja, której ostatni blok (koniec harmonogramu) już zagrał.
     pub ended_gen: AtomicU32,
     pub underruns: AtomicU32,
@@ -107,6 +110,7 @@ impl Shared {
             cur_gen: AtomicU32::new(NO_GEN),
             gen_started_ns: AtomicU64::new(0),
             pos: AtomicU64::new(0),
+            pos_ns: AtomicU64::new(0),
             ended_gen: AtomicU32::new(NO_GEN),
             underruns: AtomicU32::new(0),
             device_latency_ns: AtomicU64::new(0),
@@ -134,6 +138,18 @@ impl Shared {
     /// (epoch & 0xFFFF, pozycja w ramkach).
     pub(crate) fn position(&self) -> (u16, u64) {
         unpack_pos(self.pos.load(Ordering::Acquire))
+    }
+
+    /// Znacznik czasu (ns od `t0`) callbacku, który zapisał pozycję `pos` (spójny z nią:
+    /// gdy pozycja zmieniła się w trakcie odczytu, odczyt jest powtarzany). 0 = brak.
+    pub(crate) fn position_ns(&self, pos: u64) -> u64 {
+        for _ in 0..4 {
+            let ns = self.pos_ns.load(Ordering::Acquire);
+            if self.pos.load(Ordering::Acquire) == pos {
+                return ns;
+            }
+        }
+        0
     }
 
     pub(crate) fn nanos_since_start(&self, at: Instant) -> u64 {
@@ -341,6 +357,10 @@ impl RtOutput {
         out[i * ch..].fill(0.0);
         self.shared.silent.store(!wrote_audio, Ordering::Relaxed);
         if let Some(pos) = self.last_pos {
+            // Znacznik czasu przed pozycją: kto przeczyta nową pozycję (Acquire), widzi co
+            // najmniej jej znacznik (zegar monotoniczny, bez alokacji i blokad).
+            let now = self.shared.nanos_since_start(Instant::now()).max(1);
+            self.shared.pos_ns.store(now, Ordering::Release);
             self.shared
                 .pos
                 .store(pack_pos(self.epoch, pos), Ordering::Release);
@@ -498,6 +518,32 @@ mod tests {
         assert!(out[0] > 0.49 && out[255 * CH] == 0.0);
         let (_, pos) = shared.position();
         assert!((256 + 140..=256 + 150).contains(&pos), "pozycja {pos}");
+    }
+
+    /// Każdy callback, który zapisuje pozycję, zapisuje też chwilę odczytu (rosnącą) –
+    /// UI interpoluje z niej kursor między callbackami.
+    #[test]
+    fn pozycja_ze_znacznikiem_czasu_callbacku() {
+        let (shared, mut w, mut rt) = setup();
+        assert_eq!(shared.position_ns(shared.pos.load(Ordering::Acquire)), 0);
+        shared.playing.store(true, Ordering::Relaxed);
+        for k in 0..4 {
+            w.push(block(1, k as f64 * 512.0, 0.5, false));
+        }
+        let mut out = vec![0.0f32; 256 * CH];
+        let before = shared.nanos_since_start(Instant::now());
+        rt.process(&mut out, None);
+        let pos = shared.pos.load(Ordering::Acquire);
+        let ns1 = shared.position_ns(pos);
+        assert!(ns1 >= before.max(1), "{ns1} < {before}");
+        assert_eq!(unpack_pos(pos).1, 256);
+        std::thread::sleep(Duration::from_millis(2));
+        rt.process(&mut out, None);
+        let pos2 = shared.pos.load(Ordering::Acquire);
+        assert_eq!(unpack_pos(pos2).1, 512);
+        assert!(shared.position_ns(pos2) > ns1);
+        // Odczyt dla innej (starej) pozycji niż bieżąca – brak spójnego znacznika.
+        assert_eq!(shared.position_ns(pos), 0);
     }
 
     #[test]

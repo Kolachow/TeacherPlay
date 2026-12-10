@@ -76,8 +76,9 @@ pub enum LineEvent {
     Clear,
     /// „Zamknij” – zwija linię (zawartość zostaje).
     Close,
-    /// Upuszczono zaznaczenie z widma w miejscu wstawienia `index`.
-    DropSelection { index: usize },
+    /// Upuszczono zaznaczenie z widma w miejscu wstawienia `index`; `group` – tylko ta
+    /// wykryta część ([`SelectionDrag::group`]).
+    DropSelection { index: usize, group: Option<usize> },
 }
 
 struct GapEditor {
@@ -229,11 +230,12 @@ impl DetailLineView<'_> {
         if carrying {
             indicator = response.hover_pos().map(|p| drop_index(slots, rel(p.x)));
         }
-        if response.dnd_release_payload::<SelectionDrag>().is_some() {
+        if let Some(drag) = response.dnd_release_payload::<SelectionDrag>() {
             if let Some(p) = ui.input(|i| i.pointer.interact_pos()) {
                 events.push(LineEvent::Focus);
                 events.push(LineEvent::DropSelection {
                     index: drop_index(slots, rel(p.x)),
+                    group: drag.group,
                 });
             }
         }

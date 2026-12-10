@@ -515,13 +515,14 @@ impl TeacherPlayApp {
     // -----------------------------------------------------------------------------------------
 
     /// Zaznaczone części widma na linię (na koniec albo w miejscu `index`) – jeden krok.
-    pub(super) fn add_selection_to_line(&mut self, index: Option<usize>) {
+    /// `group`: tylko ta wykryta część (przeciągnięcie jednej grupy po „Wykryj części”).
+    pub(super) fn add_selection_to_line(&mut self, index: Option<usize>, group: Option<usize>) {
         let parts = match &self.file {
             Some(f) => {
                 let media = f.media.id;
                 f.view
                     .selection
-                    .detail_parts(f.data.segments())
+                    .detail_parts_of(f.data.segments(), group)
                     .into_iter()
                     .map(|(range, gap)| NewDetailPart::new(media, range).with_gap(gap))
                     .collect::<Vec<_>>()
@@ -565,7 +566,9 @@ impl TeacherPlayApp {
             }
             LineEvent::Clear => self.line_command(Command::detail_clear()),
             LineEvent::Close => self.detail_closed = true,
-            LineEvent::DropSelection { index } => self.add_selection_to_line(Some(index)),
+            LineEvent::DropSelection { index, group } => {
+                self.add_selection_to_line(Some(index), group)
+            }
         }
     }
 

@@ -391,3 +391,6 @@ history-detail-list-remove = usunięcie listy fragmentów
 history-detail-list-replace = zastąpienie listy fragmentów
 history-detail-list-move = przeniesienie listy fragmentów
 history-detail-list-load = wczytanie listy fragmentów
+history-part-note-set = Opis części
+history-part-note-edit = Zmiana opisu części
+history-part-note-remove = Usunięcie opisu części

@@ -378,3 +378,6 @@ history-detail-list-remove = liste d'extraits supprimée
 history-detail-list-replace = liste d'extraits remplacée
 history-detail-list-move = liste d'extraits déplacée
 history-detail-list-load = liste d'extraits chargée
+history-part-note-set = Part description
+history-part-note-edit = Edit part description
+history-part-note-remove = Remove part description

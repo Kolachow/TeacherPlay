@@ -378,3 +378,6 @@ history-detail-list-remove = Ausschnittliste gelöscht
 history-detail-list-replace = Ausschnittliste ersetzt
 history-detail-list-move = Ausschnittliste verschoben
 history-detail-list-load = Ausschnittliste geladen
+history-part-note-set = Part description
+history-part-note-edit = Edit part description
+history-part-note-remove = Remove part description

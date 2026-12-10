@@ -17,7 +17,7 @@ mod views;
 
 use std::path::PathBuf;
 use std::sync::{mpsc, Arc};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use eframe::egui;
 use tp_audio::{DecodeError, PeakCache, PlaybackState, Player};
@@ -60,6 +60,10 @@ pub const DATA_DIR_ENV: &str = "TEACHERPLAY_DATA_DIR";
 /// „Cofnij fragment”: jeśli bieżący fragment gra dłużej niż tyle, wraca na jego początek,
 /// w przeciwnym razie do poprzedniego fragmentu z dźwiękiem.
 const PREV_PART_GRACE_SECS: f64 = 1.5;
+/// Po zmianie rozmiaru okna odświeżanie w trakcie odtwarzania zwolnione na tyle…
+const RESIZE_CALM: std::time::Duration = std::time::Duration::from_millis(400);
+/// …do jednej klatki na tyle.
+const RESIZE_REPAINT: std::time::Duration = std::time::Duration::from_millis(50);
 
 /// Rozszerzenia w oknie „Dodaj” (tylko dźwięk, PLAN.md §2 p. 1).
 const AUDIO_EXTENSIONS: [&str; 8] = ["mp3", "wav", "ogg", "oga", "flac", "m4a", "aac", "wma"];
@@ -256,6 +260,12 @@ pub struct TeacherPlayApp {
     queue: PathQueue,
     /// Czas przewijania ±N s (ustawienia, PLAN.md §3.3).
     jump_base: JumpBase,
+    /// Płynny kursor: interpolacja położenia między odczytami z silnika.
+    playhead: crate::playhead::Playhead,
+    /// Rozmiar okna z poprzedniej klatki i chwila ostatniej zmiany (zwolnione odświeżanie
+    /// podczas zmiany rozmiaru, [`RESIZE_CALM`]).
+    last_size: egui::Vec2,
+    resized_at: Option<Instant>,
 }
 
 impl TeacherPlayApp {
@@ -376,6 +386,9 @@ impl TeacherPlayApp {
             owner_hwnd: None,
             window_restored: false,
             queue: PathQueue::default(),
+            playhead: crate::playhead::Playhead::new(),
+            last_size: egui::Vec2::ZERO,
+            resized_at: None,
         };
         app.refresh_playlists();
         app.refresh_panel();
@@ -389,6 +402,25 @@ impl TeacherPlayApp {
             }
         }
         app
+    }
+
+    /// Status z położeniem interpolowanym ([`crate::playhead`]) w tej klatce.
+    fn smooth_status(&mut self, status: &tp_audio::PlayerStatus) -> tp_audio::PlayerStatus {
+        let reading = crate::playhead::Reading::from_status(status);
+        let position = self.playhead.update(&reading, Instant::now());
+        crate::playhead::smoothed_status(
+            status,
+            position,
+            self.player.schedule().map(|s| s.as_ref()),
+            self.player.sequence().map(|l| l.as_ref()),
+        )
+    }
+
+    /// Pomiar klatek bez okna (`tests/frame_budget.rs`): nagranie wczytane, odtwarzanie trwa.
+    #[doc(hidden)]
+    pub fn probe(&mut self) -> (bool, bool) {
+        let playing = self.player.status().state == PlaybackState::Playing;
+        (self.file.is_some() && self.loading.is_none(), playing)
     }
 
     /// Błąd na pasku: przetłumaczony `key` z `subject` (nazwa pliku) albo odesłaniem do
@@ -954,6 +986,21 @@ impl TeacherPlayApp {
         if !(input.enabled(action) || line_play) || !self.layout.allows(action) {
             return;
         }
+        // PLAY i każde przewinięcie odtwarzania: widok widma znów podąża za kursorem.
+        if action.seek_secs().is_some()
+            || matches!(
+                action,
+                Action::PlayPause
+                    | Action::ToStart
+                    | Action::SkipPause
+                    | Action::SkipTrack
+                    | Action::PrevPart
+            )
+        {
+            if let Some(file) = self.file.as_mut() {
+                file.view.resume_follow();
+            }
+        }
         if let Some(secs) = action.seek_secs() {
             self.player.jump(secs, self.jump_base.time_base());
             return;
@@ -1149,11 +1196,13 @@ impl TeacherPlayApp {
             self.split = None;
             return;
         };
+        let groups: Vec<(u64, u64)> = shown.plan.parts.iter().map(|p| (p.start, p.end)).collect();
         match autosplit::decide(&shown.plan, fresh, item) {
             ApplyDecision::Execute(cmd) => {
                 let parts = shown.plan.parts.len() as i64;
                 if self.run_command(pl, cmd).is_some() {
                     self.split = None;
+                    self.select_detected_parts(&groups);
                     self.info(
                         self.i18n
                             .tr_args("split-applied", &[("parts", parts.into())]),
@@ -1162,6 +1211,7 @@ impl TeacherPlayApp {
             }
             ApplyDecision::NothingToDo => {
                 self.split = None;
+                self.select_detected_parts(&groups);
                 self.info(self.i18n.tr("split-up-to-date"));
             }
             ApplyDecision::Stale(plan) => {
@@ -1172,6 +1222,17 @@ impl TeacherPlayApp {
                 self.info(self.i18n.tr("split-stale"));
             }
         }
+    }
+
+    /// Po „Wykryj części”: każda wykryta część zaznaczona osobno jako grupa, gotowa do
+    /// przeciągnięcia na linię szczegółową (PLAY gra zaznaczone, Esc czyści).
+    fn select_detected_parts(&mut self, groups: &[(u64, u64)]) {
+        if let Some(file) = self.file.as_mut() {
+            file.view
+                .selection
+                .select_groups(file.data.segments(), groups);
+        }
+        self.selection_changed();
     }
 
     /// Pozycja playlisty dla nagrania – tworzona przy pierwszej zmianie (a gdy nie ma
@@ -1229,12 +1290,20 @@ impl TeacherPlayApp {
                 self.selection_changed();
             }
             WaveformEvent::SelectionChanged => self.selection_changed(),
-            WaveformEvent::PlayPart { segment } => self.play_part(segment.start, segment.end),
+            WaveformEvent::PlayPart { segment } => {
+                if let Some(file) = self.file.as_mut() {
+                    file.view.resume_follow();
+                }
+                self.play_part(segment.start, segment.end)
+            }
             WaveformEvent::PlaySelection => {
+                if let Some(file) = self.file.as_mut() {
+                    file.view.resume_follow();
+                }
                 self.focus = Focus::Waveform;
                 self.play_selection(true);
             }
-            WaveformEvent::AddToDetail => self.add_selection_to_line(None),
+            WaveformEvent::AddToDetail => self.add_selection_to_line(None, None),
             WaveformEvent::ViewChanged => {
                 if let Some(file) = &self.file {
                     let (start_ms, visible_ms) = file.view.view.to_ms();
@@ -1273,6 +1342,9 @@ impl TeacherPlayApp {
                 self.focus = Focus::Waveform;
                 self.ensure_file_loaded();
                 self.player.seek_source(frame);
+                if let Some(file) = self.file.as_mut() {
+                    file.view.resume_follow();
+                }
             }
             MarkerEvent::AddMarker { frame } => {
                 let Some((pl, item)) = self.ensure_item() else {
@@ -2023,6 +2095,9 @@ impl eframe::App for TeacherPlayApp {
         let status = self.player.status();
         let input = self.control_input(&status);
         let playing = status.state == PlaybackState::Playing;
+        // Położenie interpolowane między odczytami z silnika: z tego jednego statusu biorą
+        // je kursor widma, kursor linii szczegółowej i licznik czasu (uwaga 7, §13).
+        let status = self.smooth_status(&status);
         let mut fe = views::FrameEvents::default();
         self.draw_layout(ui, &status, &input, &mut fe);
 
@@ -2144,12 +2219,22 @@ impl eframe::App for TeacherPlayApp {
         if std::mem::take(&mut self.open_requested) {
             self.pick_files();
         }
-        // Odświeżanie tylko podczas odtwarzania (kursor); w spoczynku 0% CPU.
+        // Podczas odtwarzania odświeżanie co klatkę (tempo ekranu, vsync) – kursor i licznik
+        // płynnie; w spoczynku żadnych klatek bez zmian (0% CPU).
         if playing {
-            match &self.file {
-                Some(file) => ctx.request_repaint_after(file.view.repaint_interval(status.tempo)),
-                // Sama linia szczegółowa (bez otwartego nagrania) – kursor na linii.
-                None => ctx.request_repaint_after(Duration::from_millis(50)),
+            let now = Instant::now();
+            let size = ctx.content_rect().size();
+            if size != self.last_size {
+                self.last_size = size;
+                self.resized_at = Some(now);
+            }
+            // W trakcie zmiany rozmiaru okna (maksymalizacja, przeciąganie krawędzi) bez
+            // dodatkowych klatek: każdą nową wielkość i tak rysuje zdarzenie zmiany rozmiaru,
+            // a kolejne klatki w tym czasie trafiają na blokady sterownika OpenGL (§13, uwaga 8).
+            if self.resized_at.is_some_and(|t| now - t < RESIZE_CALM) {
+                ctx.request_repaint_after(RESIZE_REPAINT);
+            } else {
+                ctx.request_repaint();
             }
         }
     }

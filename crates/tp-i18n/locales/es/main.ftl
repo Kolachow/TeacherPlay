@@ -378,3 +378,6 @@ history-detail-list-remove = fragmentos borrados
 history-detail-list-replace = fragmentos reemplazados
 history-detail-list-move = fragmentos movidos
 history-detail-list-load = fragmentos cargados
+history-part-note-set = Part description
+history-part-note-edit = Edit part description
+history-part-note-remove = Remove part description
