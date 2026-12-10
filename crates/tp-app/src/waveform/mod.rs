@@ -1,11 +1,19 @@
-//! Widget widma (PLAN.md §5): przebieg na całą szerokość, pauzy w drugim kolorze, zoom
+//! Widget widma (PLAN.md §5, §13): linijka czasu u góry (klik/przeciąganie = przewinięcie
+//! i koniec zaznaczenia), przebieg na całą szerokość, pauzy w drugim kolorze, zoom
 //! i przewijanie, kursor odtwarzania, znaczniki, a pod spodem długości odcinków z edycją
 //! długości pauzy (klik w liczbę) i przyciskiem „×” (pominięcie).
+//!
+//! Mysz na przebiegu (od 1.1): klik zaznacza część albo pauzę, Ctrl+klik dodaje/usuwa,
+//! Shift+klik zaznacza zakres, dwuklik na części odtwarza tylko ją, przeciągnięcie
+//! zaznaczonego elementu niesie zaznaczenie do linii szczegółowej ([`SelectionDrag`]),
+//! przeciągnięcie w innym miejscu przewija widok.
 //!
 //! Podział:
 //! - [`view`]: mapowanie czas ↔ piksel, zoom, przewijanie (bez egui, testowane),
 //! - [`segments`]: [`WaveformData`] – cache widma + odcinki z harmonogramu,
 //! - [`labels`]: format/odczyt długości, rozmieszczenie etykiet, trafianie kliknięciem,
+//! - [`selection`]: zaznaczenie (klik, Ctrl, Shift), zakresy dla silnika, części do linii,
+//! - [`ruler`]: kreski i opisy linijki czasu,
 //! - [`edit`]: zdarzenie „zmień pauzę” → `tp_store::Command` (kotwice ramką źródła),
 //! - ten moduł: rysowanie i obsługa myszy w egui.
 //!
@@ -14,7 +22,9 @@
 
 pub mod edit;
 pub mod labels;
+pub mod ruler;
 pub mod segments;
+pub mod selection;
 pub mod view;
 
 use std::sync::Arc;
@@ -28,13 +38,22 @@ use tp_audio::Bucket;
 use tp_core::{PauseAction, Segment};
 use tp_i18n::I18n;
 
-use crate::theme::WaveformColors;
+use crate::theme::{Metrics, WaveformColors};
 use labels::{
     format_duration, format_edit_value, hit_test_labels, layout_labels, parse_duration_input,
     DurationText, LabelHit, LabelMetrics, LabelPart, LabelRequest, LabelSlot,
 };
 pub use segments::{DisplaySegment, SegmentState, WaveformData};
+pub use selection::{ClickKind, Selection};
 pub use view::TimeView;
+
+/// Ładunek przeciągania (egui `DragAndDrop`): zaznaczenie z widma niesione do linii
+/// szczegółowej. Same dane bierze wywołujący z [`WaveformState::selection`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SelectionDrag;
+
+/// Najmniejszy odstęp opisanych kresek linijki (px).
+const RULER_MIN_STEP_PX: f32 = 64.0;
 
 /// Wysokość wiersza etykiet długości pod widmem.
 pub const LABEL_ROW_HEIGHT: f32 = 22.0;
@@ -76,7 +95,8 @@ pub struct PartPreviewTick {
 /// Co zrobił użytkownik. Wywołujący wykonuje zdarzenia; widget nie zmienia danych.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WaveformEvent {
-    /// Klik na widmie: przejdź do ramki źródła (`Player::seek_source`).
+    /// Klik/przeciąganie na linijce czasu: przejdź do ramki źródła (`Player::seek_source`).
+    /// Zaznaczenie jest już usunięte (osobne [`WaveformEvent::SelectionChanged`]).
     Seek { frame: u64 },
     /// Zmiana pauzy: `Some(Skip)` („×”), `Some(Length)` (wpisana długość), `None`
     /// (przywróć oryginał). Zamiana na komendę: [`edit::pause_edit_command`].
@@ -84,8 +104,14 @@ pub enum WaveformEvent {
         segment: Segment,
         action: Option<PauseAction>,
     },
-    /// Dwuklik / menu: pokaż odcinek w linii szczegółowej.
-    OpenDetail { segment: Segment },
+    /// Zmieniło się [`WaveformState::selection`] (klik, Ctrl/Shift+klik, linijka, menu).
+    SelectionChanged,
+    /// Dwuklik na części: odtwórz tylko ją (`Player::play_range_source`).
+    PlayPart { segment: Segment },
+    /// Menu: odtwórz zaznaczenie (jak PLAY przy zaznaczeniu).
+    PlaySelection,
+    /// Menu: dodaj zaznaczone części na koniec linii szczegółowej.
+    AddToDetail,
     /// Zmienił się zoom lub przewinięcie (do zapisu w `session_state`: [`TimeView::to_ms`]).
     ViewChanged,
 }
@@ -119,12 +145,18 @@ pub struct WaveformState {
     pub view: TimeView,
     /// Widok przewija się za kursorem podczas odtwarzania.
     pub follow_playback: bool,
+    /// Zaznaczone części i pauzy (stan widoku, zapisywany w sesji).
+    pub selection: Selection,
     editor: Option<PauseEditor>,
     /// Początek odcinka, na którym otwarto menu kontekstowe.
     context_segment: Option<u64>,
     cache: Option<ColumnCache>,
     last_user_view_change: f64,
     last_width: f32,
+    /// Bieżące przeciąganie po przebiegu niesie zaznaczenie (nie przewija widoku).
+    carrying: bool,
+    /// Ostatnia ramka wysłana z linijki (przeciąganie nie powtarza tego samego przeskoku).
+    ruler_frame: Option<u64>,
 }
 
 impl WaveformState {
@@ -132,12 +164,20 @@ impl WaveformState {
         Self {
             view: TimeView::new(data.total_frames(), data.sample_rate()),
             follow_playback: true,
+            selection: Selection::default(),
             editor: None,
             context_segment: None,
             cache: None,
             last_user_view_change: f64::NEG_INFINITY,
             last_width: 800.0,
+            carrying: false,
+            ruler_frame: None,
         }
+    }
+
+    /// Usuwa zaznaczenie (Esc). `true`, gdy coś było zaznaczone.
+    pub fn clear_selection(&mut self) -> bool {
+        self.selection.clear()
     }
 
     /// Trwa wpisywanie długości pauzy (skróty klawiszowe nie powinny działać).
@@ -182,6 +222,8 @@ pub struct Waveform<'a> {
     height: Option<f32>,
     editable: bool,
     label_scale: f32,
+    metrics: Metrics,
+    drag_out: bool,
 }
 
 impl<'a> Waveform<'a> {
@@ -198,7 +240,22 @@ impl<'a> Waveform<'a> {
             height: None,
             editable: true,
             label_scale: 1.0,
+            metrics: Metrics::default(),
+            drag_out: false,
         }
+    }
+
+    /// Promienie i odstępy z motywu.
+    pub fn metrics(mut self, metrics: Metrics) -> Self {
+        self.metrics = metrics;
+        self
+    }
+
+    /// Przeciągnięcie zaznaczonego elementu niesie zaznaczenie ([`SelectionDrag`]) – gdy
+    /// w układzie jest linia szczegółowa.
+    pub fn drag_out(mut self, on: bool) -> Self {
+        self.drag_out = on;
+        self
     }
 
     /// Kursor odtwarzania (ramka źródła, `Player::source_position`).
@@ -237,8 +294,8 @@ impl<'a> Waveform<'a> {
         self
     }
 
-    /// Edycja pauz („×”, klik w długość, menu kontekstowe) i dwuklik → linia szczegółowa.
-    /// Wyłączona w układzie „Lekcja” (klik = przejście, przewijanie i zoom działają).
+    /// Edycja pauz („×”, klik w długość) i menu kontekstowe. Wyłączona w układzie „Lekcja”
+    /// (zaznaczanie, dwuklik, linijka, przewijanie i zoom działają).
     pub fn editable(mut self, editable: bool) -> Self {
         self.editable = editable;
         self
@@ -263,26 +320,40 @@ impl<'a> Waveform<'a> {
             state.context_segment = None;
         }
         let label_row_height = LABEL_ROW_HEIGHT * self.label_scale;
+        let ruler_height = self.metrics.ruler_height;
 
         let width = ui.available_width().max(50.0);
         let height = self
             .height
             .unwrap_or_else(|| ui.available_height())
-            .max(label_row_height + 40.0);
+            .max(label_row_height + ruler_height + 40.0);
         let (rect, response) = ui.allocate_exact_size(vec2(width, height), Sense::click_and_drag());
-        let wave = Rect::from_min_max(rect.min, pos2(rect.max.x, rect.max.y - label_row_height));
+        let ruler = Rect::from_min_size(rect.min, vec2(width, ruler_height));
+        let wave = Rect::from_min_max(
+            pos2(rect.min.x, ruler.max.y),
+            pos2(rect.max.x, rect.max.y - label_row_height),
+        );
         let label_row = Rect::from_min_max(pos2(rect.min.x, wave.max.y), rect.max);
+        // Linijka zgłoszona po całości – ma pierwszeństwo w swoim pasku.
+        let ruler_response = ui.interact(
+            ruler,
+            ui.scope_id().with("tp-wf-ruler"),
+            Sense::click_and_drag(),
+        );
         state.last_width = width;
         let mut events = Vec::new();
         let now = ui.input(|i| i.time);
+        state.selection.normalize(data.segments());
 
-        self.handle_view_input(ui, state, &response, rect, now, &mut events);
+        self.handle_ruler(ui, state, &ruler_response, rect, &mut events);
+        self.handle_view_input(ui, state, &response, wave, rect, now, &mut events);
 
         // Etykiety (potrzebne do trafiania kliknięciem i do rysowania).
         let mut font = TextStyle::Body.resolve(ui.style());
         font.size *= self.label_scale;
         let sep = self.i18n.language().decimal_separator();
         let vis = data.visible_range(state.view.start(), state.view.end());
+        let selected = state.selection.indices(data.segments());
         let mut requests = Vec::new();
         let mut galleys: Vec<Arc<Galley>> = Vec::new();
         for i in vis.clone() {
@@ -292,6 +363,7 @@ impl<'a> Waveform<'a> {
                 continue;
             }
             let color = match seg.state {
+                _ if selected.binary_search(&i).is_ok() => self.colors.selection_label_fg,
                 SegmentState::PauseModified => self.colors.label_modified,
                 SegmentState::PauseSkipped => self.colors.label_weak,
                 _ => self.colors.label,
@@ -322,19 +394,106 @@ impl<'a> Waveform<'a> {
             .and_then(|p| hit_test_labels(&slots, p, SKIP_SLOP))
             .filter(|h| self.editable && data.segments()[h.index].is_pause());
 
-        self.handle_clicks(state, &response, wave, label_row, &slots, &mut events);
-        let response = self.hover_feedback(ui, response, hover_hit);
+        self.handle_clicks(ui, state, &response, wave, label_row, &slots, &mut events);
+        let response = self.hover_feedback(ui, response, hover_hit, wave);
 
         // Rysowanie.
         let painter = ui.painter_at(rect);
-        self.paint_wave(ui, state, &painter, wave, vis.clone());
+        self.paint_ruler(ui, state, &painter, ruler, &ruler_response);
+        let selected = state.selection.indices(data.segments());
+        self.paint_wave(ui, state, &painter, wave, vis.clone(), &selected);
         self.paint_labels(
-            &painter, state, label_row, &requests, &slots, &galleys, hover_hit,
+            &painter, state, label_row, &requests, &slots, &galleys, hover_hit, &selected,
         );
         self.pause_editor(ui, state, rect, label_row, &mut events);
         self.context_menu(&response, state, &mut events);
 
         WaveformOutput { response, events }
+    }
+
+    /// Linijka: klik albo przeciąganie przewija (przeskok kursora) i usuwa zaznaczenie.
+    fn handle_ruler(
+        &self,
+        ui: &Ui,
+        state: &mut WaveformState,
+        r: &Response,
+        rect: Rect,
+        events: &mut Vec<WaveformEvent>,
+    ) {
+        if r.hovered() || r.dragged() {
+            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+        }
+        if r.drag_started() || r.clicked() {
+            state.editor = None;
+            if state.selection.clear() {
+                events.push(WaveformEvent::SelectionChanged);
+            }
+        }
+        if !(r.clicked() || r.dragged()) {
+            state.ruler_frame = None;
+            return;
+        }
+        let Some(p) = r.interact_pointer_pos() else {
+            return;
+        };
+        let frame = state.view.x_to_frame(p.x, rect.left(), rect.width());
+        if state.ruler_frame != Some(frame) || r.clicked() {
+            state.ruler_frame = Some(frame);
+            state.last_user_view_change = f64::NEG_INFINITY;
+            events.push(WaveformEvent::Seek { frame });
+        }
+    }
+
+    fn paint_ruler(
+        &self,
+        ui: &Ui,
+        state: &WaveformState,
+        painter: &egui::Painter,
+        ruler: Rect,
+        r: &Response,
+    ) {
+        if ruler.height() < 1.0 {
+            return;
+        }
+        let c = self.colors;
+        let v = &state.view;
+        painter.rect_filled(ruler, 0.0, if r.hovered() { c.hover } else { c.ruler_bg });
+        let sr = f64::from(v.sample_rate().max(1));
+        let (s, e) = (v.start() / sr, v.end() / sr);
+        let ticks = ruler::ruler_ticks(s, e, ruler.width(), RULER_MIN_STEP_PX);
+        let x_of = |secs: f64| v.frame_to_x(secs * sr, ruler.left(), ruler.width());
+        let stroke = Stroke::new(1.0, c.ruler_tick);
+        for &m in &ticks.minor {
+            let x = x_of(m);
+            painter.vline(x, (ruler.bottom() - 4.0)..=ruler.bottom(), stroke);
+        }
+        let font = TextStyle::Small.resolve(ui.style());
+        let sep = self.sep();
+        for &m in &ticks.major {
+            let x = x_of(m);
+            painter.vline(x, (ruler.bottom() - 8.0)..=ruler.bottom(), stroke);
+            let g = painter.layout_no_wrap(
+                ruler::format_ruler(m, ticks.step, sep),
+                font.clone(),
+                c.ruler_text,
+            );
+            let pos = pos2(x + 3.0, ruler.center().y - g.size().y / 2.0);
+            if pos.x + g.size().x <= ruler.right() {
+                painter.galley(pos, g, c.ruler_text);
+            }
+        }
+        if let Some(cur) = self.cursor {
+            let f = cur as f64;
+            if f >= v.start() && f <= v.end() {
+                let x = v.frame_to_x(f, ruler.left(), ruler.width());
+                let b = ruler.bottom();
+                painter.add(Shape::convex_polygon(
+                    vec![pos2(x - 5.0, b - 7.0), pos2(x + 5.0, b - 7.0), pos2(x, b)],
+                    c.cursor,
+                    Stroke::NONE,
+                ));
+            }
+        }
     }
 
     fn duration_text(&self, ms: u64, sep: char) -> String {
@@ -356,16 +515,37 @@ impl<'a> Waveform<'a> {
         (x0, x1)
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn handle_view_input(
         &self,
         ui: &mut Ui,
         state: &mut WaveformState,
         response: &Response,
+        wave: Rect,
         rect: Rect,
         now: f64,
         events: &mut Vec<WaveformEvent>,
     ) {
         let mut changed = false;
+        // Przeciąganie zaczęte na zaznaczonym elemencie niesie zaznaczenie do linii
+        // szczegółowej; każde inne przewija widok.
+        if response.drag_started_by(PointerButton::Primary) {
+            let origin = ui.input(|i| i.pointer.press_origin());
+            state.carrying = self.drag_out
+                && origin.is_some_and(|p| {
+                    wave.contains(p)
+                        && self
+                            .data
+                            .segment_index_at(state.view.x_to_frame(p.x, rect.left(), rect.width()))
+                            .is_some_and(|i| state.selection.contains(self.data.segments(), i))
+                });
+            if state.carrying {
+                egui::DragAndDrop::set_payload(ui.ctx(), SelectionDrag);
+            }
+        }
+        if !response.dragged() {
+            state.carrying = false;
+        }
         if response.contains_pointer() {
             let (zoom, scroll) = ui.input(|i| (i.zoom_delta(), i.smooth_scroll_delta()));
             if zoom != 1.0 {
@@ -381,7 +561,9 @@ impl<'a> Waveform<'a> {
                 ui.input_mut(|i| i.smooth_scroll_delta = egui::Vec2::ZERO);
             }
         }
-        if response.dragged_by(PointerButton::Primary) {
+        if state.carrying {
+            ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
+        } else if response.dragged_by(PointerButton::Primary) {
             let dx = response.drag_delta().x;
             if dx != 0.0 {
                 changed |= state.view.scroll_px(dx, rect.width());
@@ -406,8 +588,10 @@ impl<'a> Waveform<'a> {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn handle_clicks(
         &self,
+        ui: &Ui,
         state: &mut WaveformState,
         response: &Response,
         wave: Rect,
@@ -418,6 +602,9 @@ impl<'a> Waveform<'a> {
         let data = self.data;
         let full = wave.union(label_row);
         let pointer = response.interact_pointer_pos();
+        let index_at = |state: &WaveformState, p: egui::Pos2| {
+            data.segment_index_at(state.view.x_to_frame(p.x, full.left(), full.width()))
+        };
         if response.clicked() {
             // Klik obok otwartego pola edycji zatwierdza poprawną wartość.
             if let Some(ev) = self.finish_edit(state) {
@@ -448,29 +635,40 @@ impl<'a> Waveform<'a> {
                         index,
                         part: LabelPart::Length,
                     }) => open_editor(state, &data.segments()[index], self.sep()),
+                    // Klik na części albo pauzie zaznacza ją (bez przewijania, §13).
                     None => {
-                        let frame = state.view.x_to_frame(p.x, full.left(), full.width());
-                        state.last_user_view_change = f64::NEG_INFINITY;
-                        events.push(WaveformEvent::Seek { frame });
+                        if let Some(i) = index_at(state, p) {
+                            let kind = ClickKind::from_modifiers(&ui.input(|i| i.modifiers));
+                            if state.selection.click(data.segments(), i, kind) {
+                                events.push(WaveformEvent::SelectionChanged);
+                            }
+                        }
                     }
                 }
             }
         }
-        if response.double_clicked() && self.editable {
-            if let Some(p) = pointer.filter(|p| wave.contains(*p)) {
-                let frame = state.view.x_to_frame(p.x, full.left(), full.width());
-                if let Some(i) = data.segment_index_at(frame) {
-                    events.push(WaveformEvent::OpenDetail {
-                        segment: data.segments()[i].source,
+        if response.double_clicked() {
+            if let Some(i) = pointer
+                .filter(|p| wave.contains(*p))
+                .and_then(|p| index_at(state, p))
+            {
+                let seg = data.segments()[i];
+                if !seg.is_pause() {
+                    events.push(WaveformEvent::PlayPart {
+                        segment: seg.source,
                     });
                 }
             }
         }
         if response.secondary_clicked() && self.editable {
-            state.context_segment = pointer
-                .map(|p| state.view.x_to_frame(p.x, full.left(), full.width()))
-                .and_then(|f| data.segment_index_at(f))
-                .map(|i| data.segments()[i].source.start);
+            let index = pointer.and_then(|p| index_at(state, p));
+            // PPM na niezaznaczonym elemencie zaznacza tylko jego (jak w menedżerach plików).
+            if let Some(i) = index.filter(|&i| !state.selection.contains(data.segments(), i)) {
+                if state.selection.click(data.segments(), i, ClickKind::Plain) {
+                    events.push(WaveformEvent::SelectionChanged);
+                }
+            }
+            state.context_segment = index.map(|i| data.segments()[i].source.start);
         }
     }
 
@@ -496,8 +694,18 @@ impl<'a> Waveform<'a> {
         self.i18n.language().decimal_separator()
     }
 
-    fn hover_feedback(&self, ui: &Ui, response: Response, hit: Option<LabelHit>) -> Response {
+    fn hover_feedback(
+        &self,
+        ui: &Ui,
+        response: Response,
+        hit: Option<LabelHit>,
+        wave: Rect,
+    ) -> Response {
         let Some(hit) = hit else {
+            let over_wave = response.hover_pos().is_some_and(|p| wave.contains(p));
+            if over_wave && !response.dragged() {
+                return response.on_hover_text(self.i18n.tr("wf-hint-select"));
+            }
             return response;
         };
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
@@ -530,6 +738,7 @@ impl<'a> Waveform<'a> {
         painter: &egui::Painter,
         wave: Rect,
         vis: std::ops::Range<usize>,
+        selected: &[usize],
     ) {
         let c = self.colors;
         let data = self.data;
@@ -537,6 +746,15 @@ impl<'a> Waveform<'a> {
         let ppp = ui.ctx().pixels_per_point();
         let px = 1.0 / ppp;
         painter.rect_filled(wave, 0.0, c.background);
+        // Pasma zaznaczonych elementów w widoku (liczone raz – cache przebiegu niżej).
+        let selected_bands: Vec<Rect> = selected
+            .iter()
+            .filter(|i| vis.contains(*i))
+            .map(|&i| {
+                let (x0, x1) = self.segment_x(state, &segs[i], wave);
+                Rect::from_min_max(pos2(x0, wave.top()), pos2(x1.max(x0 + px), wave.bottom()))
+            })
+            .collect();
 
         // Tła pauz.
         for i in vis.clone() {
@@ -557,18 +775,32 @@ impl<'a> Waveform<'a> {
                 hatch(painter, band, c.pause_skipped_hatch);
             }
         }
+        // Zaznaczone części i pauzy: tło pod przebiegiem.
+        for band in &selected_bands {
+            painter.rect_filled(*band, 0.0, c.selection_band);
+        }
         painter.hline(wave.x_range(), wave.center().y, Stroke::new(px, c.axis));
 
         // Przebieg: jedna kolumna na piksel fizyczny, dane z cache (PeakCache::query).
         paint_peaks(
             ppp,
             data,
-            c,
+            PeakColors::of(c),
             &mut state.cache,
             painter,
             wave,
             state.view.query_range(),
         );
+        // …i obramowanie (sąsiednie zaznaczone elementy – jedna ramka na każdy).
+        let m = self.metrics;
+        for band in &selected_bands {
+            painter.rect_stroke(
+                band.shrink(m.selection_stroke / 2.0),
+                m.corner,
+                Stroke::new(m.selection_stroke, c.selection_stroke),
+                egui::StrokeKind::Inside,
+            );
+        }
 
         // Znaczniki i kursor.
         let v = &state.view;
@@ -669,6 +901,7 @@ impl<'a> Waveform<'a> {
         slots: &[LabelSlot],
         galleys: &[Arc<Galley>],
         hover: Option<LabelHit>,
+        selected: &[usize],
     ) {
         let c = self.colors;
         let editing = state
@@ -691,7 +924,15 @@ impl<'a> Waveform<'a> {
                     })
             };
             if editing != Some(slot.index) {
-                if hovered(LabelPart::Length) {
+                if selected.binary_search(&slot.index).is_ok() {
+                    // Długość zaznaczonego elementu jako „pigułka” w kolorze zaznaczenia.
+                    let m = self.metrics;
+                    painter.rect_filled(
+                        slot.text.expand2(vec2(m.pad, 1.0)),
+                        m.pill_corner,
+                        c.selection_label_bg,
+                    );
+                } else if hovered(LabelPart::Length) {
                     painter.rect_filled(slot.text.expand(2.0), 3.0, c.hover);
                 }
                 let pos = pos2(
@@ -854,10 +1095,21 @@ impl<'a> Waveform<'a> {
                 }
                 ui.separator();
             }
-            if ui.button(i18n.tr("wf-menu-open-detail")).clicked() {
-                events.push(WaveformEvent::OpenDetail {
-                    segment: seg.source,
-                });
+            let parts = state.selection.sound_count(self.data.segments());
+            if ui
+                .add_enabled(
+                    parts > 0 && self.drag_out,
+                    egui::Button::new(i18n.tr("wf-menu-add-detail")),
+                )
+                .clicked()
+            {
+                events.push(WaveformEvent::AddToDetail);
+            }
+            if ui.button(i18n.tr("wf-menu-play-selection")).clicked() {
+                events.push(WaveformEvent::PlaySelection);
+            }
+            if ui.button(i18n.tr("wf-menu-clear-selection")).clicked() && state.selection.clear() {
+                events.push(WaveformEvent::SelectionChanged);
             }
         });
     }
@@ -893,10 +1145,29 @@ pub(crate) fn hatch(painter: &egui::Painter, rect: Rect, color: Color32) {
 /// Rysuje przebieg zakresu `range` (ramki źródła) w prostokącie `wave`: jedna kolumna na
 /// piksel fizyczny, kolor dźwięku/pauzy według odcinków, RMS w środku. Wspólne dla widma
 /// i linii szczegółowej (te same kolory i dane).
+/// Kolory przebiegu (dźwięk, jego RMS, pauza) – z motywu; linia szczegółowa podaje kolor
+/// nagrania.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct PeakColors {
+    pub sound: Color32,
+    pub sound_rms: Color32,
+    pub pause: Color32,
+}
+
+impl PeakColors {
+    pub(crate) fn of(c: &WaveformColors) -> Self {
+        Self {
+            sound: c.sound,
+            sound_rms: c.sound_rms,
+            pause: c.pause,
+        }
+    }
+}
+
 pub(crate) fn paint_peaks(
     ppp: f32,
     data: &WaveformData,
-    c: &WaveformColors,
+    c: PeakColors,
     cache: &mut Option<ColumnCache>,
     painter: &egui::Painter,
     wave: Rect,

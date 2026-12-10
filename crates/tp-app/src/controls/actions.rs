@@ -31,6 +31,12 @@ pub enum Action {
     ZoomOut,
     /// „Wykryj części” – podgląd auto-podziału na części zadania.
     DetectParts,
+    /// Esc: usuń zaznaczenie na widmie (PLAY znów gra całe nagranie).
+    ClearSelection,
+    /// Delete: usuń zaznaczoną część linii szczegółowej albo zapisaną listę fragmentów.
+    DeleteSelected,
+    /// F2: zmień nazwę zaznaczonej zapisanej listy fragmentów.
+    Rename,
 }
 
 /// Skąd pochodzi skrót (do podpowiedzi „pilot: …”).
@@ -257,6 +263,24 @@ pub const ACTIONS: &[ActionDef] = &[
         icon: Some(Icon::DetectParts),
         bindings: &[kb(Key::D, Mods::CTRL)],
     },
+    ActionDef {
+        action: Action::ClearSelection,
+        name_key: "act-clear-selection",
+        icon: None,
+        bindings: &[kb(Key::Escape, Mods::NONE)],
+    },
+    ActionDef {
+        action: Action::DeleteSelected,
+        name_key: "act-delete-selected",
+        icon: None,
+        bindings: &[kb(Key::Delete, Mods::NONE)],
+    },
+    ActionDef {
+        action: Action::Rename,
+        name_key: "act-rename",
+        icon: None,
+        bindings: &[kb(Key::F2, Mods::NONE)],
+    },
 ];
 
 impl Action {
@@ -284,6 +308,9 @@ impl Action {
             Action::ZoomIn => "zoom_in",
             Action::ZoomOut => "zoom_out",
             Action::DetectParts => "detect_parts",
+            Action::ClearSelection => "clear_selection",
+            Action::DeleteSelected => "delete_selected",
+            Action::Rename => "rename",
         }
     }
 
@@ -641,6 +668,10 @@ mod tests {
         assert_eq!(r(Key::Equals, Mods::CTRL), Some(Action::ZoomIn));
         assert_eq!(r(Key::Minus, Mods::CTRL), Some(Action::ZoomOut));
         assert_eq!(r(Key::D, Mods::CTRL), Some(Action::DetectParts));
+        // Od 1.1: zaznaczenie, linia szczegółowa i zapisane fragmenty.
+        assert_eq!(r(Key::Escape, Mods::NONE), Some(Action::ClearSelection));
+        assert_eq!(r(Key::Delete, Mods::NONE), Some(Action::DeleteSelected));
+        assert_eq!(r(Key::F2, Mods::NONE), Some(Action::Rename));
     }
 
     #[test]

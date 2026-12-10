@@ -11,15 +11,20 @@ use eframe::egui::{
 use tp_app::controls::bar::{Bar, SilenceControls};
 use tp_app::controls::state::ControlInput;
 use tp_app::controls::Keymap;
-use tp_app::layout_view::{self, LessonHeader, MIN_WINDOW};
+use tp_app::detail::{DetailLineView, LinePart, LineState};
+use tp_app::layout_view::{self, HeaderAction, LessonHeader, MIN_WINDOW};
 use tp_app::layouts::{LayoutKind, PlanInput, Region, SideTab, LESSON_MIN_BUTTON};
-use tp_app::panels::{show_dialog, Dialog, FileRow, FilesPanel, PlaylistsPanel, PromptKind};
+use tp_app::panels::{
+    show_dialog, DetailListRow, DetailListsPanel, Dialog, FileRow, FilesPanel, PlaylistsPanel,
+    PromptKind,
+};
 use tp_app::settings::{ControlSettings, JumpBase, SettingsWindow};
 use tp_app::theme::Theme;
 use tp_app::update::{Banner, CheckStatus, UpdateSettings};
+use tp_core::{DetailItemId, FrameRange, StartMarker};
 use tp_i18n::{I18n, Language};
 use tp_launcher::AppVersion;
-use tp_store::{FileRef, MediaId, PlaylistId, PlaylistRecord};
+use tp_store::{DetailListId, FileRef, MediaId, PlaylistId, PlaylistRecord};
 
 /// Rozmiary okna w punktach egui: 1300×850 px przy 100/150/200% i najmniejsze okno.
 fn screens() -> Vec<(String, Vec2Ppp)> {
@@ -208,6 +213,40 @@ struct Data {
     playlists: Vec<PlaylistRecord>,
     keymap: Keymap,
     input: ControlInput,
+    lists: Vec<DetailListRow>,
+}
+
+/// Części linii szczegółowej: długie nazwy, brak nagrania, różne kolory nagrań.
+fn line_parts<'a>(i18n: &I18n, theme: &'a Theme) -> Vec<LinePart<'a>> {
+    let palette = &theme.waveform.recording_palette;
+    (0..4)
+        .map(|i| {
+            let missing = i == 2;
+            let name = format!("lekcja {} – dialog w sklepie.mp3", i + 1);
+            let caption = if missing {
+                i18n.tr_args("detail-part-missing", &[("name", name.as_str().into())])
+            } else {
+                i18n.tr_args(
+                    "detail-part-caption",
+                    &[
+                        ("name", name.as_str().into()),
+                        ("number", (i as i64 + 2).into()),
+                        ("length", "9,4 s".into()),
+                    ],
+                )
+            };
+            LinePart {
+                id: DetailItemId(i as i64 + 1),
+                caption,
+                range: FrameRange::new(0, 48_000 * (3 + i as u64)).unwrap(),
+                len_ms: 3_000 + 1_000 * i as u64,
+                gap_ms: if i == 1 { 0 } else { 600 },
+                color: palette[i % palette.len()],
+                missing,
+                data: None,
+            }
+        })
+        .collect()
 }
 
 fn data() -> Data {
@@ -235,6 +274,13 @@ fn data() -> Data {
     Data {
         rows,
         playlists,
+        lists: (1..=3)
+            .map(|i| DetailListRow {
+                id: DetailListId(i),
+                name: format!("Fragmenty {i} – zadanie z podręcznika, strona 12"),
+                parts: 3 * i as usize,
+            })
+            .collect(),
         keymap: Keymap::default(),
         input: ControlInput {
             has_file: true,
@@ -262,12 +308,42 @@ fn banners() -> Vec<Banner> {
     ]
 }
 
-/// Cały układ z prawdziwymi widgetami (widmo i linia szczegółowa – puste miejsce).
-fn draw_layout(ui: &mut egui::Ui, kind: LayoutKind, drawer_open: bool, d: &Data, i18n: &I18n) {
+/// Cały układ z prawdziwymi widgetami (widmo – puste miejsce). `detail_closed` – linia
+/// szczegółowa zwinięta do paska, a w panelu bocznym zakładka „Zapisane fragmenty”.
+fn draw_layout(
+    ui: &mut egui::Ui,
+    kind: LayoutKind,
+    drawer_open: bool,
+    detail_closed: bool,
+    d: &Data,
+    i18n: &I18n,
+) {
     let banners = banners();
     let input = PlanInput {
         split_open: false,
         drawer_open,
+        detail_closed,
+    };
+    let theme = Theme::base();
+    let parts = line_parts(i18n, &theme);
+    let mut line_state = LineState::new();
+    line_state.selected = Some(DetailItemId(2));
+    let line_title = i18n.tr_args(
+        "detail-title-line",
+        &[
+            ("parts", 4i64.into()),
+            ("recordings", 4i64.into()),
+            ("length", "1:05".into()),
+        ],
+    );
+    let lists = DetailListsPanel {
+        rows: &d.lists,
+        selected: Some(DetailListId(2)),
+        can_save: true,
+        editable: kind.editing_tools(),
+        busy: false,
+        metrics: theme.metrics,
+        i18n,
     };
     let bar = Bar {
         input: &d.input,
@@ -294,7 +370,11 @@ fn draw_layout(ui: &mut egui::Ui, kind: LayoutKind, drawer_open: bool, d: &Data,
         has_files: true,
         i18n,
     };
-    let mut tab = SideTab::Playlists;
+    let mut tab = if detail_closed {
+        SideTab::DetailLists
+    } else {
+        SideTab::Playlists
+    };
     layout_view::show_plan(ui, kind, input, |ui, region| match region {
         Region::Banner => {
             layout_view::banner_bar(ui, &banners, i18n);
@@ -318,7 +398,38 @@ fn draw_layout(ui: &mut egui::Ui, kind: LayoutKind, drawer_open: bool, d: &Data,
         }
         Region::SideTabs => {
             layout_view::side_tabs(ui, &mut tab, i18n);
-            playlists.show(ui);
+            if tab == SideTab::DetailLists {
+                lists.show(ui);
+            } else {
+                playlists.show(ui);
+            }
+        }
+        Region::DetailLists => {
+            lists.show(ui);
+        }
+        Region::Detail => {
+            DetailLineView {
+                parts: &parts,
+                title: line_title.clone(),
+                start: Some(StartMarker {
+                    item: DetailItemId(1),
+                    at: 48_000,
+                }),
+                cursor: Some((DetailItemId(4), 96_000)),
+                focused: true,
+                colors: &theme.waveform,
+                metrics: theme.metrics,
+                i18n,
+            }
+            .show(ui, &mut line_state);
+        }
+        Region::DetailBar => {
+            let show = HeaderAction {
+                label: i18n.tr("detail-show"),
+                tip: i18n.tr("detail-show-tip"),
+                enabled: true,
+            };
+            layout_view::panel_header(ui, &line_title, &[show]);
         }
         Region::Controls => {
             bar.show(ui);
@@ -326,7 +437,7 @@ fn draw_layout(ui: &mut egui::Ui, kind: LayoutKind, drawer_open: bool, d: &Data,
         Region::LessonControls => {
             bar.show_lesson(ui);
         }
-        Region::SplitBar | Region::Waveform | Region::Detail => {
+        Region::SplitBar | Region::Waveform => {
             ui.allocate_space(ui.available_size());
         }
     });
@@ -343,15 +454,20 @@ fn uklady_bez_nakladania_6_jezykow() {
     for lang in Language::ALL {
         for kind in LayoutKind::ALL {
             for (name, screen) in screens() {
-                let (ctx, i18n) = context(lang);
-                let shapes = render(&ctx, screen, |ui| draw_layout(ui, kind, true, &d, &i18n));
-                // Teksty skrócone „…” (informacyjnie, `--nocapture`): kandydaci do krótszego
-                // tłumaczenia.
-                for t in elided(&shapes) {
-                    println!("skrócony: {lang:?} {kind:?} {name}: {t:?}");
-                }
-                for p in check_shapes(&shapes, screen_rect(screen)) {
-                    failures.push(format!("{lang:?} {kind:?} {name}: {p}"));
+                // Linia szczegółowa otwarta / zwinięta (wtedy w szufladzie „Zapisane fragmenty”).
+                for closed in [false, true] {
+                    let (ctx, i18n) = context(lang);
+                    let shapes = render(&ctx, screen, |ui| {
+                        draw_layout(ui, kind, true, closed, &d, &i18n)
+                    });
+                    // Teksty skrócone „…” (informacyjnie, `--nocapture`): kandydaci do
+                    // krótszego tłumaczenia.
+                    for t in elided(&shapes) {
+                        println!("skrócony: {lang:?} {kind:?} {name}: {t:?}");
+                    }
+                    for p in check_shapes(&shapes, screen_rect(screen)) {
+                        failures.push(format!("{lang:?} {kind:?} {name} closed={closed}: {p}"));
+                    }
                 }
             }
         }
@@ -372,7 +488,7 @@ fn przyciski_lekcji_min_48() {
         for (name, screen) in screens() {
             let (ctx, i18n) = context(lang);
             let shapes = render(&ctx, screen, |ui| {
-                draw_layout(ui, LayoutKind::Lesson, false, &d, &i18n)
+                draw_layout(ui, LayoutKind::Lesson, false, false, &d, &i18n)
             });
             let mut texts = Vec::new();
             let mut boxes = Vec::new();
@@ -534,6 +650,10 @@ fn okna_dialogowe_bez_nakladania() {
                 "lekcja 1",
             ),
             Dialog::prompt(PromptKind::SaveAs, ""),
+            Dialog::prompt(
+                PromptKind::RenameDetailList(DetailListId(1)),
+                "Fragmenty 1 – zadanie z podręcznika",
+            ),
             Dialog::DeletePlaylist {
                 id: PlaylistId(1),
                 name: "Klasa 1".into(),

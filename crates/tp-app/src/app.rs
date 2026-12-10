@@ -1,7 +1,8 @@
 //! Główne okno: widmo z pauzami, odtwarzanie z kursorem, edycja pauz przez `store.execute`.
 //!
 //! Pasek sterowania, skróty i pilot: moduł `controls` (jedna tabela akcji). Linia
-//! szczegółowa: moduł `detail`. Panele plików i playlist oraz menu: moduł `panels`.
+//! szczegółowa (widgety): moduł `detail`; zaznaczenie, odtwarzanie linii i „Zapisane
+//! fragmenty” w oknie: `app::detail_ops`. Panele plików i playlist oraz menu: `panels`.
 //! Auto-podział na części (podgląd i jedna komenda): moduł `autosplit`. Trzy układy
 //! (Klasyczny, Studio, Lekcja): plan w `layouts`, rysowanie w `app::views` – przełączenie
 //! zmienia tylko widok, stan okna zostaje.
@@ -11,11 +12,12 @@
 //! idzie przez `store.execute`; bez playlisty panel ma same nagrania, a pierwsza zmiana
 //! (pauza, znacznik, nazwa) tworzy playlistę „Moja playlista” z całą listą.
 
+mod detail_ops;
 mod views;
 
 use std::path::PathBuf;
 use std::sync::{mpsc, Arc};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use eframe::egui;
 use tp_audio::{DecodeError, PeakCache, PlaybackState, Player};
@@ -24,9 +26,9 @@ use tp_core::{
 };
 use tp_i18n::{I18n, Language};
 use tp_store::{
-    Command, DataDir, ExportMode, ExportReport, FileRef, HistoryStatus, ImportReport, ItemId,
-    Marker, MediaInfo, MediaRecord, PlaylistId, PlaylistRecord, SessionAutosave, SessionState,
-    Store, ThresholdState, WaveformView,
+    Command, DataDir, DetailListId, ExportMode, ExportReport, FileRef, HistoryStatus, ImportReport,
+    ItemId, Marker, MediaInfo, MediaRecord, PlaylistId, PlaylistRecord, SessionAutosave,
+    SessionState, Store, ThresholdState, WaveformView,
 };
 
 use crate::autosplit::{self, ApplyDecision, PartLabels, SplitEvent, SplitPreview};
@@ -34,7 +36,8 @@ use crate::controls::{
     self, match_events, snap_tempo, step_tempo, Action, BarEvent, ControlInput, Keymap,
     SilenceControls,
 };
-use crate::detail::{markers, DetailAnchor, DetailEvent, DetailState};
+use crate::detail::play::Focus;
+use crate::detail::{markers, LineState, MarkerEvent, MarkerStripState};
 use crate::file_dialog;
 use crate::initial_language;
 use crate::intake::{self, PathQueue, Rejected};
@@ -47,8 +50,9 @@ use crate::settings::{ControlSettings, JumpBase, SettingsEvent, SettingsWindow};
 use crate::theme::{Accent, Mode, Theme};
 use crate::update::{BannerEvent, StateChangeError, UpdateUi};
 use crate::waveform::view::TimeView;
-use crate::waveform::{edit, WaveformData, WaveformEvent, WaveformState};
+use crate::waveform::{edit, Selection, WaveformData, WaveformEvent, WaveformState};
 use crate::window_state;
+use detail_ops::{DetailData, SeqInfo};
 
 /// Zmienna środowiskowa z innym katalogiem danych (testy ręczne bez `%APPDATA%`).
 pub const DATA_DIR_ENV: &str = "TEACHERPLAY_DATA_DIR";
@@ -139,6 +143,8 @@ struct Job {
 /// Otwarte nagranie.
 struct OpenFile {
     media: MediaRecord,
+    /// Plik nagrania w bibliotece (ponowne wczytanie po sekwencji linii szczegółowej).
+    path: PathBuf,
     /// Pozycja playlisty z modyfikacjami (`None` dla samego nagrania).
     item: Option<ItemId>,
     /// Poziomy nagrania – zmiana progu to tylko `detect`, bez dekodowania.
@@ -171,7 +177,20 @@ pub struct TeacherPlayApp {
     /// Błąd (czerwony) albo informacja (szara) na pasku – tylko jedno naraz.
     message: Option<String>,
     notice: Option<String>,
-    detail: DetailState,
+    /// Linia szczegółowa i zapisane fragmenty otwartej playlisty (odświeżane przy zmianach).
+    detail: DetailData,
+    /// Stan widgetu linii (zaznaczona część, przeciąganie, pole przerwy).
+    line: LineState,
+    /// Pasek znaczników nad widmem (przeciąganie, pole opisu).
+    marker_strip: MarkerStripState,
+    /// Co gra PLAY i czego dotyczą Delete i F2.
+    focus: Focus,
+    /// Zaznaczona lista w panelu „Zapisane fragmenty”.
+    list_selected: Option<DetailListId>,
+    /// Gra (albo stoi w pauzie) sekwencja linii szczegółowej zamiast nagrania.
+    seq: Option<SeqInfo>,
+    /// Linia szczegółowa zwinięta („Zamknij”) – zostaje pasek z przyciskiem „Pokaż”.
+    detail_closed: bool,
     /// Stan sesji: panel plików, otwarta playlista, zaznaczony plik, widok widma, pozycja…
     session: SessionState,
     autosave: Option<SessionAutosave>,
@@ -300,7 +319,13 @@ impl TeacherPlayApp {
             job: None,
             message,
             notice: None,
-            detail: DetailState::new(),
+            detail: DetailData::default(),
+            line: LineState::new(),
+            marker_strip: MarkerStripState::new(),
+            focus: Focus::default(),
+            list_selected: None,
+            seq: None,
+            detail_closed: false,
             session,
             autosave,
             keymap,
@@ -432,6 +457,7 @@ impl TeacherPlayApp {
         self.rebuild_rows();
         self.refresh_playlists();
         self.rebind_open_file();
+        self.refresh_detail_data();
     }
 
     /// Otwarty plik musi mieć wpis w panelu: ten sam wpis, inna pozycja tego nagrania
@@ -459,14 +485,22 @@ impl TeacherPlayApp {
 
     fn close_file(&mut self) {
         self.player.unload();
+        self.seq = None;
         self.file = None;
         self.split = None;
-        self.detail.close();
+        self.marker_strip.cancel();
         self.refresh_history();
     }
 
     /// Otwiera playlistę (jej pozycje stają się listą plików) albo zamyka ją (`None`).
     fn open_playlist(&mut self, id: Option<PlaylistId>) {
+        if id != self.session.open_playlist {
+            // Linia i listy należą do playlisty: sekwencja poprzedniej się kończy.
+            self.ensure_file_loaded();
+            self.line.cancel();
+            self.line.selected = None;
+            self.list_selected = None;
+        }
         self.session.open_playlist = id;
         if id.is_none() {
             self.session.files.panel.clear();
@@ -671,12 +705,14 @@ impl TeacherPlayApp {
         self.message = None;
         self.notice = None;
         self.player.unload();
+        self.seq = None;
         self.file = None;
         self.session.files.selected = Some(file);
         if !restore {
             self.session.playback.position_ms = 0;
             self.session.waveform = WaveformView::default();
             self.session.detail = None;
+            self.session.selection.clear();
         }
         let (tx, rx) = mpsc::channel();
         let ctx = self.ctx.clone();
@@ -739,6 +775,7 @@ impl TeacherPlayApp {
         let overrides = self.load_overrides(item);
         let markers = self.load_markers(item);
         let schedule = Schedule::build(&segmentation, &overrides);
+        self.seq = None;
         match self.player.load(&loaded.path, schedule.clone(), 0) {
             Ok(_) => {}
             Err(DecodeError::VideoNotSupported) => {
@@ -752,7 +789,7 @@ impl TeacherPlayApp {
         }
         let data = WaveformData::new(Arc::new(peaks), &schedule);
         let mut view = WaveformState::new(&data);
-        self.detail.close();
+        self.marker_strip.cancel();
         self.split = None;
         if loading.restore {
             let w = self.session.waveform;
@@ -762,13 +799,11 @@ impl TeacherPlayApp {
                 w.start_ms,
                 w.visible_ms,
             );
-            if let Some(d) = &self.session.detail {
-                self.detail.open(DetailAnchor::from_session(
-                    d,
-                    data.sample_rate(),
-                    data.total_frames(),
-                ));
-            }
+            view.selection = Selection::from_session(
+                &self.session.selection,
+                data.sample_rate(),
+                data.total_frames(),
+            );
             let frame = self.session.playback.position_ms * u64::from(data.sample_rate()) / 1000;
             if frame > 0 && frame < data.total_frames() {
                 self.player.seek_source(frame);
@@ -779,6 +814,7 @@ impl TeacherPlayApp {
         }
         self.file = Some(OpenFile {
             media: loaded.media,
+            path: loaded.path,
             item,
             envelope,
             segmentation,
@@ -789,6 +825,9 @@ impl TeacherPlayApp {
         });
         // Czas trwania nagrania mógł zostać właśnie zapisany w bazie.
         self.rebuild_rows();
+        // Fragment linii szczegółowej z 1.0 staje się częścią linii (jeśli to jego nagranie).
+        self.adopt_legacy_detail();
+        self.refresh_detail_data();
         self.sync_session();
         self.refresh_history();
     }
@@ -834,6 +873,8 @@ impl TeacherPlayApp {
             file.view.cancel_edit();
         }
         self.reload_schedule();
+        // Inne granice części – zakresy zaznaczenia dla silnika od nowa.
+        self.selection_changed();
     }
 
     fn set_tempo(&mut self, tempo: f64) {
@@ -873,7 +914,11 @@ impl TeacherPlayApp {
 
     /// Wykonuje akcję z paska, klawiatury lub pilota (jeśli jest teraz dostępna).
     fn perform(&mut self, action: Action, input: &ControlInput) {
-        if !input.enabled(action) || !self.layout.allows(action) {
+        // PLAY z fokusem na linii działa też bez otwartego nagrania.
+        let line_play = action == Action::PlayPause
+            && self.focus != Focus::Waveform
+            && (self.detail.playable || self.seq.is_some());
+        if !(input.enabled(action) || line_play) || !self.layout.allows(action) {
             return;
         }
         if let Some(secs) = action.seek_secs() {
@@ -882,7 +927,10 @@ impl TeacherPlayApp {
         }
         match action {
             Action::OpenFile => self.open_requested = true,
-            Action::PlayPause => self.player.toggle(),
+            Action::PlayPause => self.play_pause(input.playing),
+            Action::ClearSelection => self.clear_selection(),
+            Action::DeleteSelected => self.delete_selected(),
+            Action::Rename => self.rename_selected(),
             Action::ToStart => self.player.seek(0),
             Action::SkipPause => {
                 self.player.skip_pause();
@@ -947,12 +995,16 @@ impl TeacherPlayApp {
             return;
         };
         self.session.files.selected = Some(file_ref(file));
-        self.session.detail = self
-            .detail
-            .anchor()
-            .map(|a| a.to_session(file.data.sample_rate()));
+        // Fragment z 1.0 przechodzi na linię szczegółową playlisty (`adopt_legacy_detail`).
+        self.session.detail = None;
+        self.session.selection = file.view.selection.to_session(file.data.sample_rate());
         let sr = u64::from(file.data.sample_rate().max(1));
-        self.session.playback.position_ms = self.player.source_position() * 1000 / sr;
+        // Gdy gra linia szczegółowa – miejsce, do którego wróci nagranie.
+        let frame = match &self.seq {
+            Some(seq) => seq.resume,
+            None => self.player.source_position(),
+        };
+        self.session.playback.position_ms = frame * 1000 / sr;
     }
 
     fn save_session(&mut self, ctx: &egui::Context) {
@@ -1127,7 +1179,11 @@ impl TeacherPlayApp {
 
     fn apply_event(&mut self, event: WaveformEvent) {
         match event {
-            WaveformEvent::Seek { frame } => self.player.seek_source(frame),
+            WaveformEvent::Seek { frame } => {
+                self.focus = Focus::Waveform;
+                self.ensure_file_loaded();
+                self.player.seek_source(frame);
+            }
             WaveformEvent::SetPause { segment, action } => {
                 let Some((pl, item)) = self.ensure_item() else {
                     return;
@@ -1137,11 +1193,15 @@ impl TeacherPlayApp {
                     return;
                 };
                 self.run_command(pl, cmd);
+                self.selection_changed();
             }
-            WaveformEvent::OpenDetail { segment } => {
-                self.detail
-                    .open(DetailAnchor::for_segment(segment.start, segment.end));
+            WaveformEvent::SelectionChanged => self.selection_changed(),
+            WaveformEvent::PlayPart { segment } => self.play_part(segment.start, segment.end),
+            WaveformEvent::PlaySelection => {
+                self.focus = Focus::Waveform;
+                self.play_selection(true);
             }
+            WaveformEvent::AddToDetail => self.add_selection_to_line(None),
             WaveformEvent::ViewChanged => {
                 if let Some(file) = &self.file {
                     let (start_ms, visible_ms) = file.view.view.to_ms();
@@ -1166,17 +1226,22 @@ impl TeacherPlayApp {
             None => None,
         };
         self.reload_schedule();
+        self.refresh_detail_data();
         outcome
     }
 
-    fn apply_detail_event(&mut self, event: DetailEvent) {
+    fn apply_marker_event(&mut self, event: MarkerEvent) {
         let find = |file: &Option<OpenFile>, id| {
             file.as_ref()
                 .and_then(|f| f.markers.iter().find(|m| m.id == id).cloned())
         };
         match event {
-            DetailEvent::Seek { frame } => self.player.seek_source(frame),
-            DetailEvent::AddMarker { frame } => {
+            MarkerEvent::Seek { frame } => {
+                self.focus = Focus::Waveform;
+                self.ensure_file_loaded();
+                self.player.seek_source(frame);
+            }
+            MarkerEvent::AddMarker { frame } => {
                 let Some((pl, item)) = self.ensure_item() else {
                     return;
                 };
@@ -1191,11 +1256,11 @@ impl TeacherPlayApp {
                 let cmd = markers::add_marker_command(item, frame, &label, None);
                 if let Some(o) = self.run_command(pl, cmd) {
                     if let Some(&id) = o.created_markers.first() {
-                        self.detail.edit_label(id, &label);
+                        self.marker_strip.edit_label(id, &label);
                     }
                 }
             }
-            DetailEvent::MoveMarker { id, frame } => {
+            MarkerEvent::MoveMarker { id, frame } => {
                 let (Some(m), Some(pl)) = (find(&self.file, id), self.playlist()) else {
                     return;
                 };
@@ -1203,7 +1268,7 @@ impl TeacherPlayApp {
                     self.run_command(pl, cmd);
                 }
             }
-            DetailEvent::EditMarker { id, label, color } => {
+            MarkerEvent::EditMarker { id, label, color } => {
                 let (Some(m), Some(pl)) = (find(&self.file, id), self.playlist()) else {
                     return;
                 };
@@ -1211,7 +1276,7 @@ impl TeacherPlayApp {
                     self.run_command(pl, cmd);
                 }
             }
-            DetailEvent::RemoveMarker { id } => {
+            MarkerEvent::RemoveMarker { id } => {
                 let (Some(m), Some(pl)) = (find(&self.file, id), self.playlist()) else {
                     return;
                 };
@@ -1230,6 +1295,7 @@ impl TeacherPlayApp {
             Ok(Some(_)) => {
                 self.refresh_panel();
                 self.reload_schedule();
+                self.selection_changed();
             }
             Ok(None) => {}
             Err(e) => self.error("err-edit", None, e),
@@ -1620,6 +1686,7 @@ impl TeacherPlayApp {
                     Err(e) => self.store_error(&e),
                 }
             }
+            PromptKind::RenameDetailList(id) => self.rename_list(id, text),
         }
     }
 
@@ -1669,7 +1736,8 @@ impl TeacherPlayApp {
             if let Some(file) = self.file.as_mut() {
                 file.view.cancel_edit();
             }
-            self.detail.cancel();
+            self.line.cancel();
+            self.marker_strip.cancel();
         }
         self.ctx.request_repaint();
     }
@@ -1993,7 +2061,10 @@ impl eframe::App for TeacherPlayApp {
         self.show_roll_back_confirm(&ctx);
         let views::FrameEvents {
             wave: events,
-            detail: detail_events,
+            markers: marker_events,
+            line: line_events,
+            lists: lists_events,
+            show_detail,
             bar: bar_events,
             split: split_events,
             files: files_events,
@@ -2003,8 +2074,17 @@ impl eframe::App for TeacherPlayApp {
         for ev in events {
             self.apply_event(ev);
         }
-        for ev in detail_events {
-            self.apply_detail_event(ev);
+        for ev in marker_events {
+            self.apply_marker_event(ev);
+        }
+        for ev in line_events {
+            self.apply_line_event(ev);
+        }
+        for ev in lists_events {
+            self.apply_lists_event(ev);
+        }
+        if show_detail {
+            self.detail_closed = false;
         }
         for ev in bar_events {
             match ev {
@@ -2033,8 +2113,10 @@ impl eframe::App for TeacherPlayApp {
         }
         // Odświeżanie tylko podczas odtwarzania (kursor); w spoczynku 0% CPU.
         if playing {
-            if let Some(file) = &self.file {
-                ctx.request_repaint_after(file.view.repaint_interval(status.tempo));
+            match &self.file {
+                Some(file) => ctx.request_repaint_after(file.view.repaint_interval(status.tempo)),
+                // Sama linia szczegółowa (bez otwartego nagrania) – kursor na linii.
+                None => ctx.request_repaint_after(Duration::from_millis(50)),
             }
         }
     }

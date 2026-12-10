@@ -59,6 +59,61 @@ pub struct WaveformColors {
     pub part_preview: Color32,
     /// Kolory do wyboru dla znacznika (menu PPM); zapisywane jako 0xRRGGBB.
     pub marker_palette: Vec<Color32>,
+    /// Tło zaznaczonej części albo pauzy na widmie (i zaznaczonej części linii szczegółowej).
+    pub selection_band: Color32,
+    /// Obramowanie zaznaczonego elementu.
+    pub selection_stroke: Color32,
+    /// Etykieta długości zaznaczonego elementu: tło i tekst.
+    pub selection_label_bg: Color32,
+    pub selection_label_fg: Color32,
+    /// Linijka czasu nad widmem: tło, kreski, opisy.
+    pub ruler_bg: Color32,
+    pub ruler_tick: Color32,
+    pub ruler_text: Color32,
+    /// Znacznik „Start” na linii szczegółowej i tekst na nim.
+    pub start_marker: Color32,
+    pub start_marker_fg: Color32,
+    /// Miejsce upuszczenia (wstawienia) części na linii szczegółowej.
+    pub drop_indicator: Color32,
+    /// Kolory nagrań na linii szczegółowej (części z różnych nagrań); pierwszy = dźwięk.
+    pub recording_palette: Vec<Color32>,
+}
+
+/// Wymiary rysowania własnych widgetów (promienie, odstępy) – razem z kolorami należą do
+/// motywu, żeby nowy wygląd (makieta A) zmieniał je w jednym miejscu.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Metrics {
+    /// Promień małych elementów (tła wierszy, etykiety, pola).
+    pub corner: f32,
+    /// Promień kart i obszarów (części na linii szczegółowej).
+    pub card_corner: f32,
+    /// Promień „pigułek” (etykieta długości zaznaczonego elementu, znacznik Start).
+    pub pill_corner: f32,
+    /// Odstęp między elementami.
+    pub gap: f32,
+    /// Wewnętrzny margines etykiet.
+    pub pad: f32,
+    /// Wysokość linijki czasu.
+    pub ruler_height: f32,
+    /// Wysokość wiersza opisów (znaczniki, podpisy części).
+    pub caption_height: f32,
+    /// Grubość obramowania zaznaczenia.
+    pub selection_stroke: f32,
+}
+
+impl Default for Metrics {
+    fn default() -> Self {
+        Self {
+            corner: 3.0,
+            card_corner: 4.0,
+            pill_corner: 8.0,
+            gap: 4.0,
+            pad: 4.0,
+            ruler_height: 18.0,
+            caption_height: 18.0,
+            selection_stroke: 2.0,
+        }
+    }
 }
 
 /// Tryb jasny / ciemny / systemowy (za motywem Windows).
@@ -208,7 +263,7 @@ fn rgb_color(rgb: u32) -> Color32 {
 }
 
 /// Mieszanie liniowe w sRGB: `t = 0` → `a`, `t = 1` → `b`.
-fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
+pub(crate) fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
     let f = |x: u8, y: u8| (f32::from(x) + (f32::from(y) - f32::from(x)) * t).round() as u8;
     Color32::from_rgb(f(a.r(), b.r()), f(a.g(), b.g()), f(a.b(), b.b()))
 }
@@ -261,6 +316,8 @@ pub struct Theme {
     pub selection_bg: Color32,
     pub selection_fg: Color32,
     pub waveform: WaveformColors,
+    /// Promienie i odstępy własnych widgetów.
+    pub metrics: Metrics,
 }
 
 impl Theme {
@@ -286,6 +343,12 @@ impl Theme {
         let (cursor_a, marker_a, part_a) = accent.companions();
         let cursor = cursor_a.color(mode);
         let marker = marker_a.color(mode);
+        // Znacznik „Start” – ciepły akcent, inny niż dźwięk.
+        let start = if accent == Accent::Citrine {
+            Accent::Ruby
+        } else {
+            Accent::Citrine
+        };
         let n = |l: u32, d: u32| if light { c(l) } else { c(d) };
         let background = n(0xFAFBFD, 0x1B1D22);
         let label = n(0x2B2B2E, 0xE6E8EC);
@@ -323,6 +386,24 @@ impl Theme {
             marker_active: cursor,
             part_preview: part_a.color(mode),
             marker_palette: Accent::ALL.iter().map(|a| a.color(mode)).collect(),
+            selection_band: mix(background, sound, if light { 0.16 } else { 0.22 }),
+            selection_stroke: sound,
+            selection_label_bg: sound,
+            selection_label_fg: on_color(sound),
+            ruler_bg: n(0xF1F3F7, 0x22252B),
+            ruler_tick: n(0x737985, 0x7A8190),
+            ruler_text: n(0x5F6571, 0xA3A9B4),
+            start_marker: start.color(mode),
+            start_marker_fg: on_color(start.color(mode)),
+            drop_indicator: cursor,
+            recording_palette: std::iter::once(sound)
+                .chain(
+                    Accent::ALL
+                        .iter()
+                        .filter(|a| **a != accent && **a != Accent::Onyx)
+                        .map(|a| a.color(mode)),
+                )
+                .collect(),
         };
         let panel = n(0xF8F8F8, 0x1B1B1B);
         Self {
@@ -336,6 +417,7 @@ impl Theme {
             selection_bg: sound,
             selection_fg: on_color(sound),
             waveform,
+            metrics: Metrics::default(),
         }
     }
 
@@ -545,6 +627,47 @@ mod tests {
                 w.pause_band,
                 GRAPHIC,
             );
+            check(
+                &mut e,
+                &t,
+                "etykieta zaznaczenia",
+                w.selection_label_fg,
+                w.selection_label_bg,
+                TEXT,
+            );
+            check(&mut e, &t, "Start", w.start_marker_fg, w.start_marker, TEXT);
+            check(&mut e, &t, "linijka", w.ruler_text, w.ruler_bg, TEXT);
+            check(
+                &mut e,
+                &t,
+                "etykieta/zaznaczenie",
+                w.label,
+                w.selection_band,
+                TEXT,
+            );
+            for (name, fg, bg) in [
+                (
+                    "obramowanie zaznaczenia",
+                    w.selection_stroke,
+                    w.selection_band,
+                ),
+                ("dźwięk/zaznaczenie", w.sound, w.selection_band),
+                ("kreski linijki", w.ruler_tick, w.ruler_bg),
+                ("Start/tło", w.start_marker, w.background),
+                ("miejsce upuszczenia", w.drop_indicator, w.background),
+            ] {
+                check(&mut e, &t, name, fg, bg, GRAPHIC);
+            }
+            for (i, &p) in w.recording_palette.iter().enumerate() {
+                check(
+                    &mut e,
+                    &t,
+                    &format!("nagranie[{i}]"),
+                    p,
+                    w.background,
+                    GRAPHIC,
+                );
+            }
             for (i, &p) in w.marker_palette.iter().enumerate() {
                 check(
                     &mut e,

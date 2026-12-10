@@ -83,7 +83,11 @@ impl LayoutKind {
     /// edycji, więc ich skróty też nie działają – nic nie zmienia się niewidocznie.
     pub fn allows(self, action: Action) -> bool {
         match action {
-            Action::Undo | Action::Redo | Action::DetectParts => self.editing_tools(),
+            Action::Undo
+            | Action::Redo
+            | Action::DetectParts
+            | Action::DeleteSelected
+            | Action::Rename => self.editing_tools(),
             _ => true,
         }
     }
@@ -106,7 +110,7 @@ impl LayoutKind {
 /// Styl widma zależny od układu.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct WaveformStyle {
-    /// Edycja pauz („×”, klik w długość, menu), dwuklik → linia szczegółowa.
+    /// Edycja pauz („×”, klik w długość) i menu kontekstowe widma.
     pub editable: bool,
     /// Powiększenie etykiet długości pod widmem.
     pub label_scale: f32,
@@ -133,8 +137,12 @@ pub enum Region {
     SplitBar,
     /// Widmo z etykietami długości.
     Waveform,
-    /// Linia szczegółowa ze znacznikami.
+    /// Linia szczegółowa (wiele części z różnych nagrań).
     Detail,
+    /// Zwinięta linia szczegółowa: jeden wiersz z „Pokaż”.
+    DetailBar,
+    /// Panel „Zapisane fragmenty” (między „Wczytane pliki” a „Playlisty”).
+    DetailLists,
 }
 
 /// Miejsce obszaru w oknie (panele egui).
@@ -161,6 +169,8 @@ pub struct PlanInput {
     pub split_open: bool,
     /// Otwarta szuflada „☰” w „Lekcji”.
     pub drawer_open: bool,
+    /// Linia szczegółowa zwinięta przyciskiem „Zamknij”.
+    pub detail_closed: bool,
 }
 
 /// Obszary w kolejności deklarowania paneli egui: pierwszy panel danej krawędzi leży
@@ -168,17 +178,25 @@ pub struct PlanInput {
 pub fn plan(kind: LayoutKind, input: PlanInput) -> Vec<Placement> {
     use Region::*;
     let p = |region, slot| Placement { region, slot };
-    let mut out = Vec::with_capacity(8);
+    let mut out = Vec::with_capacity(9);
+    let detail = if input.detail_closed {
+        DetailBar
+    } else {
+        Detail
+    };
     match kind {
         LayoutKind::Classic => {
             out.push(p(Banner, Slot::Top));
-            out.push(p(Detail, Slot::Bottom));
+            out.push(p(detail, Slot::Bottom));
             out.push(p(Waveform, Slot::Bottom));
             if input.split_open {
                 out.push(p(SplitBar, Slot::Bottom));
             }
             out.push(p(Controls, Slot::Bottom));
+            // Górny rząd od lewej: pliki | zapisane fragmenty | playlisty (drugi prawy
+            // panel leży bliżej środka).
             out.push(p(Playlists, Slot::Right));
+            out.push(p(DetailLists, Slot::Right));
             out.push(p(Files, Slot::Central));
         }
         LayoutKind::Studio => {
@@ -189,7 +207,7 @@ pub fn plan(kind: LayoutKind, input: PlanInput) -> Vec<Placement> {
             if input.split_open {
                 out.push(p(SplitBar, Slot::Bottom));
             }
-            out.push(p(Detail, Slot::Bottom));
+            out.push(p(detail, Slot::Bottom));
             out.push(p(Waveform, Slot::Central));
         }
         LayoutKind::Lesson => {
@@ -209,6 +227,8 @@ pub fn plan(kind: LayoutKind, input: PlanInput) -> Vec<Placement> {
 pub enum SideTab {
     #[default]
     Files,
+    /// „Zapisane fragmenty” (między plikami a playlistami, jak w układzie klasycznym).
+    DetailLists,
     Playlists,
 }
 
@@ -239,10 +259,13 @@ mod tests {
         let mut v = Vec::new();
         for split_open in [false, true] {
             for drawer_open in [false, true] {
-                v.push(PlanInput {
-                    split_open,
-                    drawer_open,
-                });
+                for detail_closed in [false, true] {
+                    v.push(PlanInput {
+                        split_open,
+                        drawer_open,
+                        detail_closed,
+                    });
+                }
             }
         }
         v
@@ -294,9 +317,20 @@ mod tests {
                 Region::Waveform,
                 Region::Controls,
                 Region::Playlists,
+                Region::DetailLists,
                 Region::Files
             ]
         );
+        // Zwinięta linia – w tym samym miejscu wiersz z „Pokaż”.
+        let closed = regions(
+            LayoutKind::Classic,
+            PlanInput {
+                detail_closed: true,
+                ..Default::default()
+            },
+        );
+        assert_eq!(closed[1], Region::DetailBar);
+        assert!(!closed.contains(&Region::Detail));
         let with_split = regions(
             LayoutKind::Classic,
             PlanInput {
@@ -334,6 +368,8 @@ mod tests {
             let r = regions(LayoutKind::Lesson, input);
             for hidden in [
                 Region::Detail,
+                Region::DetailBar,
+                Region::DetailLists,
                 Region::SplitBar,
                 Region::Controls,
                 Region::Files,
@@ -353,7 +389,7 @@ mod tests {
     fn podglad_podzialu_tylko_w_ukladach_z_edycja() {
         let input = PlanInput {
             split_open: true,
-            drawer_open: false,
+            ..Default::default()
         };
         for k in LayoutKind::ALL {
             assert_eq!(
@@ -369,7 +405,14 @@ mod tests {
             let a = def.action;
             assert!(LayoutKind::Classic.allows(a));
             assert!(LayoutKind::Studio.allows(a));
-            let editing = matches!(a, Action::Undo | Action::Redo | Action::DetectParts);
+            let editing = matches!(
+                a,
+                Action::Undo
+                    | Action::Redo
+                    | Action::DetectParts
+                    | Action::DeleteSelected
+                    | Action::Rename
+            );
             assert_eq!(LayoutKind::Lesson.allows(a), !editing, "{a:?}");
         }
     }

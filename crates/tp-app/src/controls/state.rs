@@ -61,6 +61,8 @@ impl ControlInput {
             Action::Undo => self.history.can_undo(),
             Action::Redo => self.history.can_redo(),
             Action::DetectParts => self.has_file && !self.loading,
+            // Działają na tym, co jest zaznaczone (widmo, linia, lista) – sprawdza okno.
+            Action::ClearSelection | Action::DeleteSelected | Action::Rename => true,
             Action::PlayPause
             | Action::ToStart
             | Action::SeekBack30

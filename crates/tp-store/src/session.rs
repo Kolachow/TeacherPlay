@@ -61,6 +61,10 @@ const KEY_PLAYBACK: &str = "playback";
 const KEY_WAVEFORM: &str = "waveform";
 const KEY_DETAIL: &str = "detail";
 const KEY_SILENCE: &str = "silence";
+const KEY_SELECTION: &str = "selection";
+
+/// Najwięcej zaznaczonych elementów widma w zapisie (więcej = uszkodzony zapis).
+const MAX_SELECTION: usize = 100_000;
 
 // ---------------------------------------------------------------------------------------------
 // Typy stanu
@@ -86,6 +90,11 @@ pub struct SessionState {
     /// 1.0 do [`Store::legacy_detail`]. Pole zostaje dla zgodności UI do jego przebudowy.
     pub detail: Option<DetailFragment>,
     pub silence: SilenceState,
+    /// Zaznaczenie na widmie zaznaczonego pliku (od 1.1): ms czasu źródła wewnątrz każdego
+    /// zaznaczonego odcinka (część albo pauza), rosnąco. Jak [`DetailFragment`] – kotwica
+    /// czasu, a nie numer odcinka, więc przetrwa zmianę progu ciszy i pauz. Puste = brak.
+    /// Zapis w osobnym kluczu `"selection"` (brak klucza, np. w bazie z 1.0 = puste).
+    pub selection: Vec<u64>,
 }
 
 /// Ustawienia wyglądu. Wartości są identyfikatorami ustalanymi przez UI (np. `"classic"`,
@@ -392,6 +401,15 @@ impl SessionState {
             bad("files.panel");
         }
 
+        // Zaznaczenie: rosnąco, bez powtórzeń, w rozsądnym rozmiarze.
+        let sorted = self.selection.windows(2).all(|w| w[0] < w[1]);
+        if !sorted || self.selection.len() > MAX_SELECTION {
+            self.selection.sort_unstable();
+            self.selection.dedup();
+            self.selection.truncate(MAX_SELECTION);
+            bad("selection");
+        }
+
         issues
     }
 
@@ -400,6 +418,7 @@ impl SessionState {
         self.playback.position_ms = 0;
         self.waveform = WaveformView::default();
         self.detail = None;
+        self.selection.clear();
     }
 }
 
@@ -467,6 +486,7 @@ impl Store {
             waveform: section(get(KEY_WAVEFORM), KEY_WAVEFORM, &mut issues),
             detail: section(get(KEY_DETAIL), KEY_DETAIL, &mut issues),
             silence: section(get(KEY_SILENCE), KEY_SILENCE, &mut issues),
+            selection: section(get(KEY_SELECTION), KEY_SELECTION, &mut issues),
         };
         issues.extend(state.normalize());
         issues.extend(self.reconcile_session(&mut state)?);
@@ -539,6 +559,8 @@ impl Store {
                 state.detail = None;
                 issues.push(RestoreIssue::DetailOutOfRange);
             }
+            // Zaznaczenie poza nagraniem – pomijane (reszta zostaje).
+            state.selection.retain(|&ms| ms < duration_ms);
         }
         Ok(issues)
     }
@@ -581,6 +603,7 @@ impl Store {
             (KEY_WAVEFORM, to_json(&state.waveform)?),
             (KEY_DETAIL, to_json(&state.detail)?),
             (KEY_SILENCE, to_json(&state.silence)?),
+            (KEY_SELECTION, to_json(&state.selection)?),
         ];
         let tx = self.conn_mut().transaction()?;
         set_key(&tx, KEY_FORMAT, &SESSION_FORMAT_VERSION.to_string())?;

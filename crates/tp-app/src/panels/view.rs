@@ -4,7 +4,7 @@
 
 use eframe::egui::{self, vec2, Align2, RichText, Sense, TextStyle, Ui};
 use tp_i18n::I18n;
-use tp_store::{FileRef, PlaylistId, PlaylistRecord};
+use tp_store::{DetailListId, FileRef, PlaylistId, PlaylistRecord};
 
 use super::files::{file_menu_state, format_clock, FileRow};
 use super::playlists::playlist_menu_state;
@@ -445,6 +445,8 @@ pub enum PromptKind {
     NewPlaylistFor(FileRef),
     RenamePlaylist(PlaylistId),
     RenameFile(FileRef),
+    /// Nowa nazwa zapisanej listy fragmentów.
+    RenameDetailList(DetailListId),
 }
 
 /// Otwarte okno dialogowe (jedno naraz).
@@ -511,6 +513,7 @@ pub fn show_dialog(ctx: &egui::Context, dialog: &mut Dialog, i18n: &I18n) -> Dia
             PromptKind::NewPlaylistFor(_) => "pnl-dlg-newpl-title",
             PromptKind::RenamePlaylist(_) => "pnl-dlg-rename-pl-title",
             PromptKind::RenameFile(_) => "pnl-dlg-rename-file-title",
+            PromptKind::RenameDetailList(_) => "dl-dlg-rename-title",
         }),
         Dialog::DeletePlaylist { .. } => i18n.tr("pnl-dlg-delete-title"),
         Dialog::RemoveMedia { .. } => i18n.tr("pnl-dlg-remove-title"),

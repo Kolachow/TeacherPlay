@@ -112,6 +112,7 @@ fn full_state(f: &Fixture) -> SessionState {
             },
             min_silence_ms: 700,
         },
+        selection: vec![2_000, 11_500],
     }
 }
 
@@ -283,9 +284,12 @@ fn czasy_poza_nagraniem_sa_przycinane() {
         visible_ms: 1_000,
     };
     state.detail = Some(DetailFragment { at_ms: DURATION_MS });
+    state.selection = vec![1_000, DURATION_MS, DURATION_MS + 5];
     f.store.save_session(&state).unwrap();
 
     let r = f.store.load_session().unwrap();
+    // Zaznaczenie: elementy poza nagraniem pominięte, reszta zostaje.
+    assert_eq!(r.state.selection, vec![1_000]);
     assert_eq!(r.state.playback.position_ms, 0);
     assert_eq!(r.state.waveform, WaveformView::default());
     assert_eq!(r.state.detail, None);

@@ -18,6 +18,11 @@ pub const MIN_WINDOW: [f32; 2] = [600.0, 400.0];
 /// Najmniejsza wysokość panelu o zmiennym rozmiarze (widmo, linia szczegółowa).
 const MIN_FLEX: f32 = 48.0;
 
+/// Szerokość zostawiana środkowi okna przez panele boczne.
+const CENTRAL_MIN_WIDTH: f32 = 200.0;
+/// Najwęższy panel boczny (gdy okno jest bardzo małe).
+const MIN_SIDE_WIDTH: f32 = 120.0;
+
 /// Ile wysokości zostawić środkowi układu (pliki i playlisty, widmo).
 fn central_reserve(kind: LayoutKind) -> f32 {
     match kind {
@@ -33,6 +38,7 @@ pub fn panel_size(kind: LayoutKind, region: Region) -> (bool, Option<f32>, Optio
         (LayoutKind::Classic, Region::Detail) => (true, Some(140.0), Some(110.0)),
         (LayoutKind::Classic, Region::Waveform) => (true, Some(200.0), Some(120.0)),
         (LayoutKind::Classic, Region::Playlists) => (false, None, Some(260.0)),
+        (LayoutKind::Classic, Region::DetailLists) => (true, Some(230.0), Some(160.0)),
         (LayoutKind::Studio, Region::Detail) => (true, Some(150.0), Some(110.0)),
         (_, Region::SideTabs) => (true, Some(280.0), Some(220.0)),
         _ => (false, None, None),
@@ -91,8 +97,10 @@ pub fn show_plan(
         .map(|&r| panel_size(kind, r).1.unwrap_or(MIN_FLEX))
         .collect();
     let caps = fit_heights(total.height(), fixed, central_reserve(kind), &defaults);
-    // Panele boczne najwyżej do połowy szerokości – środek zawsze zostaje.
+    // Panele boczne najwyżej do połowy szerokości, a razem tyle, żeby środkowi zostało
+    // [`CENTRAL_MIN_WIDTH`] (dwa panele po prawej w „Klasycznym” przy małym oknie).
     let side_cap = (total.width() * 0.5).max(160.0);
+    let mut side_used = 0.0f32;
     let mut changed = false;
     for place in places {
         // Osobne identyfikatory paneli w każdym układzie (rozmiary pamiętane osobno).
@@ -113,7 +121,8 @@ pub fn show_plan(
                 .position(|&r| r == place.region)
                 .map(|i| caps[i])
         } else {
-            Some(side_cap)
+            let left = total.width() - side_used - CENTRAL_MIN_WIDTH;
+            Some(side_cap.min(left).max(MIN_SIDE_WIDTH))
         };
         let mut panel = panel.resizable(resizable);
         if let Some(cap) = cap {
@@ -126,6 +135,9 @@ pub fn show_plan(
             panel = panel.min_size(cap.map_or(size, |c| size.min(c)));
         }
         let response = panel.show(ui, |ui| body(ui, place.region)).response;
+        if !vertical(place.slot) {
+            side_used += response.rect.width();
+        }
         if vertical(place.slot) && !resizable {
             let h = response.rect.height();
             let key = height_id(kind, place.region);
@@ -166,6 +178,7 @@ pub fn banner_bar(ui: &mut Ui, banners: &[Banner], i18n: &I18n) -> (bool, Vec<Ba
 pub fn side_tabs(ui: &mut Ui, tab: &mut SideTab, i18n: &I18n) {
     ui.horizontal_wrapped(|ui| {
         ui.selectable_value(tab, SideTab::Files, i18n.tr("pnl-files-title"));
+        ui.selectable_value(tab, SideTab::DetailLists, i18n.tr("dl-title"));
         ui.selectable_value(tab, SideTab::Playlists, i18n.tr("pnl-playlists-title"));
     });
     ui.separator();
