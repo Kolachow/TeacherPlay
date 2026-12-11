@@ -446,6 +446,7 @@ Legenda effort: **low** mechaniczne (szkielety, konfiguracja, tłumaczenia wedł
 | | Poprawka przeglądu po teście w silniku (D3 znacznik czasu i pozycja kursora) | `audio-expert` | Opus 5.5 | medium |
 | | Poprawka przeglądu po teście w danych (D2 „Zapisz jako…” jedną transakcją) | `rust-dev` | Opus 5.5 | medium |
 | | Wydanie 1.1.0: build, podpis, publikacja, test aktualizacji 1.0.x → 1.1.0 | `release-eng` + autor | Opus 5.5 | medium |
+| | Testy sprzątające katalogi tymczasowe (brak `.tmp*` po `cargo test --workspace`) | `rust-dev` | Opus 5.5 | medium |
 
 Od 9.12.2026 (decyzja autora) wszystkie zadania wykonuje Opus 5.5; effort według legendy.
 
