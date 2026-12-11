@@ -85,6 +85,7 @@
     - Poprawka D2, część `tp-store` (`rust-dev`, 11.12.2026): `Store::duplicate_playlist(&mut self, source: PlaylistId, name: &str) -> Result<(PlaylistId, DuplicateReport)>` (`src/duplicate.rs`) – jedna transakcja kopiująca wiersze: pozycje w kolejności (nazwa, pauzy, znaczniki, opisy części), robocza linia (części, przerwy, Start) i zapisane listy w kolejności; nowa playlista na końcu listy, historia pusta; błąd → rollback, źródło tylko czytane. Nazwa jak w `create_playlist` (`InvalidName`; powtórzona nazwa dozwolona), brak źródła → `NotFound`. Części bez nagrania w bibliotece są **kopiowane** jako „brak nagrania” (hash bez klucza obcego), `DuplicateReport { items, line_parts, lists, list_parts, missing_recordings }`. Testy `tests/duplicate_playlist.rs` (6, błąd wstrzykiwany wyzwalaczem TEMP `RAISE(ABORT)`); fmt, clippy, `cargo test -p tp-store` ok. Podłączenie w `tp-app/panels/ops.rs` czeka na koordynatora.
     - Poprawka D2, podłączenie w `tp-app` (`rust-dev`, 11.12.2026): `ops::save_playlist_as` woła nowe `Store::duplicate_playlist_with(source, name, extra: &[FileRef])` – pliki z listy spoza pozycji źródła (samo nagranie albo pozycja innej playlisty z modyfikacjami) trafiają na koniec kopii **w tej samej transakcji**, brakujące są pomijane (`files_added`, `files_not_added` w `DuplicateReport`); zwraca `(PlaylistId, DuplicateReport)`. Dymki: `pl-copy-missing-recordings` (informacja, liczba mnoga) i `pl-copy-files-not-added` (błąd), klucze w 6 `.ftl` (ES/IT/FR/DE tekst EN); `detail-skipped` zostaje (linia szczegółowa). Testy: `tp-store` 7, `panels_store` (pełna kopia, pliki spoza playlisty, brakujące nagrania), `notice_tests` (dymki); pełne fmt, clippy, `cargo test --workspace`, `cargo deny check` ok.
     - Poprawki W1, D1, D4, D5 (`ui-dev`, 11.12.2026): renderer w kolejności DX12 na karcie sprzętowej → glow → WARP (wybór karty `renderer::choose_adapter`), w `logs\app.log` przy każdym starcie renderer, karta i typ, przy zapasie powód (log > 1 MiB → `app.old.log`); przerwa > 30 s nie jest psuta strzałką ani kółkiem (krok od bieżącej wartości, w górę nie ponad 30 s, touchpad sumowany do kroku); dymki liczą czas tylko przy niezminimalizowanym oknie; `teacherplay-app.exe` 15 213 056 → 13 865 984 B (`opt-level = "s"` dla crate'ów startu/IO, silnik i UI bez zmian, CPU w budżetach); naprawione kodowanie komentarzy w `toast.rs` i `waveform/notes.rs`; fmt, clippy, `cargo test --workspace` (718 ok), `dll_hardening --ignored` (DX12 sprzętowy i WARP tylko z System32), `frame_budget`, `cargo deny check` – ok. Uwaga: RAM w spoczynku z 20 plikami ok. 81 MB (> 80) także na HEAD `44f5a2f` bez tych zmian – do decyzji koordynatora – `docs\review-faza9b.md`
+    - Notatki wydania i skrypty (`release-eng`, 11.12.2026): `docs\release-notes\1.1.0.md` (PL, EN, ES, IT, FR, DE, słownictwo z `.ftl`); skrypty wydania gotowe dla 1.1.0 bez zmian (wersja tylko z parametru i Cargo.toml, budżety 15/1/10 MiB z §3.5, `release-signing.json` z certyfikatem obecnym w magazynie, `publish.ps1` przy obecnym latest `v1.0.1` da `--latest`); instrukcja – „Wydanie 1.1.0 – instrukcja dla autora”
 
 ## Decyzje autora (10.12.2026)
 - Budżet RAM (11.12.2026): w spoczynku z 20 plikami limit **90 MB** zamiast 80 MB (PLAN.md §3.5, `scripts\perf-budgets.ps1`); pomiar ok. 81 MB był taki sam przed poprawkami z przeglądu.
@@ -659,6 +660,44 @@ gh api repos/Kolachow/TeacherPlay/releases/latest --jq .tag_name   # poprzednie 
 - **Program nie pobiera aktualizacji:** sprawdź `gh api repos/Kolachow/TeacherPlay/releases/latest --jq '.tag_name, .draft, .prerelease'` (musi być `v1.0.1 false false`), czy „Instaluj aktualizacje automatycznie” jest zaznaczone, i komunikat na banerze; szczegóły w dzienniku `%APPDATA%\TeacherPlay\logs\` i w katalogu instalacji (log launchera).
 - **Nowa wersja nie startuje:** launcher po 2 nieudanych startach sam wraca do 1.0.0 i pokazuje baner o powrocie. Zgłoś to z dziennikami.
 - **Przywrócenie stanu przed testem:** odinstaluj TeacherPlay w „Ustawienia → Aplikacje”; na stronie deinstalacji odznacz oba pola, jeśli chcesz zachować nagrania i ustawienia.
+
+## Wydanie 1.1.0 – instrukcja dla autora
+Wydanie (bump, build, podpis, publikacja) robi koordynator według Fazy 8 (e) z `-Version 1.1.0` i `-NotesFile docs\release-notes\1.1.0.md`. Test poniżej robisz Ty, programem uruchamianym **skrótem z pulpitu** (nie z sesji Claude Code). Komendy w zwykłym oknie PowerShell.
+
+### (a) Przygotowanie w zainstalowanej 1.0.x
+1. Uruchom TeacherPlay skrótem. Jeśli u góry jest mały tekst „Dostępna jest nowa wersja …” albo w Ustawienia → Aktualizacje pole **„Instaluj aktualizacje automatycznie” jest odznaczone** (wstrzymanie po teście powrotu z Fazy 8, `pinned`): **zaznacz to pole**. Nie klikaj „Zainstaluj” na małym tekście, jeśli wskazuje 1.0.1.
+2. Przygotuj stan do porównania jak w Fazie 8 (d) krok 5 (nagrania, pauzy, znaczniki, playlisty, układ, motyw, miejsce odtwarzania), zrób zrzut okna i pulpitu ze skrótem. Zamknij program.
+3. Sprawdź (tylko odczyt):
+```powershell
+$i = "$env:LOCALAPPDATA\Programs\TeacherPlay"
+Get-Content "$i\current.json"          # "active":"1.0.x", "pinned":false
+gh api repos/Kolachow/TeacherPlay/releases/latest --jq '.tag_name, .draft, .prerelease'   # v1.1.0 false false
+```
+
+### (b) Aktualizacja do 1.1.0
+1. Uruchom skrótem. W tle program pobiera 1.1.0; baner „Wersja 1.1.0 jest gotowa…” → **Uruchom ponownie teraz**.
+2. Startuje 1.1.0 w nowym wyglądzie, bez dodatkowego okna konsoli; baner „TeacherPlay został zaktualizowany do wersji 1.1.0.” z **Wróć do poprzedniej wersji**. Ustawienia → O programie i Aktualizacje: wersja 1.1.0.
+3. Porównaj ze zrzutami: te same nagrania, pauzy, znaczniki, playlisty, układ, motyw i miejsce odtwarzania; skrót w tym samym miejscu, bez drugiego skrótu. Sprawdź:
+```powershell
+$i = "$env:LOCALAPPDATA\Programs\TeacherPlay"; $d = "$env:APPDATA\TeacherPlay"
+Get-Content "$i\current.json"                                   # "active":"1.1.0", "previous":"1.0.x"
+Get-AuthenticodeSignature "$i\versions\1.1.0\teacherplay-app.exe" | Format-List Status, SignerCertificate   # Valid
+Get-ChildItem "$d\snapshots"                                    # katalog 1.0.x – kopia bazy sprzed migracji
+Select-String -Path "$d\logs\app.log" -Pattern 'renderer' | Select-Object -Last 1   # DX12 na karcie sprzętowej
+```
+4. Krótko nowości: zaznaczanie (klik, Ctrl, Shift) i PLAY tylko zaznaczenia, dwuklik na części, klik na linijce czasu, przybliżenie widma z suwakiem, linia szczegółowa z częściami z 2 nagrań, „Zapisane fragmenty”, opis części (F2), „Sprawdź aktualizacje teraz” (wynik: brak nowszej wersji), maksymalizacja w trakcie odtwarzania bez przywieszenia.
+5. Do testu powrotu zrób w 1.1.0 rozpoznawalną zmianę, np. playlista „Test 1.1” z zapisanymi fragmentami. Zamknij i uruchom ponownie – zmiana zostaje.
+
+### (c) Powrót do poprzedniej wersji
+1. Kliknij **Wróć do poprzedniej wersji** (baner albo Ustawienia → Aktualizacje) → **Wróć i uruchom ponownie**.
+2. Startuje 1.0.x. 1.1.0 zmieniła schemat bazy, więc program przywraca kopię sprzed aktualizacji: baner „Przywrócono dane sprzed aktualizacji…” z nazwą kopii `rolled-back-…`. Dane jak na zrzutach z (a); playlisty „Test 1.1” nie ma – jest zachowana w `snapshots\rolled-back-<data>\`.
+3. „Instaluj aktualizacje automatycznie” odznaczone; u góry „Dostępna jest nowa wersja 1.1.0.” Zamknij, uruchom ponownie skrótem – 1.0.x zostaje, tekst wraca.
+```powershell
+Get-Content "$env:LOCALAPPDATA\Programs\TeacherPlay\current.json"   # "active":"1.0.x", "pinned":true
+Get-ChildItem "$env:APPDATA\TeacherPlay\snapshots"                   # 1.0.x i rolled-back-<data>
+```
+4. Powrót do 1.1.0: **Zainstaluj** → startuje 1.1.0, baza znów zmigrowana z kopią przed migracją, `pinned` zdjęte. Zmiany z (b) krok 5 zostają tylko w kopii `rolled-back-…` (tak ma być).
+Zapisz wynik (OK / co odbiega) i przekaż koordynatorowi. Gdy coś pójdzie nie tak – Faza 8 (g) z numerem 1.1.0.
 
 ## Notatki Fazy 9 – Ustawienia: „O programie” i „Sprawdź aktualizacje teraz” (`ui-dev`, 10.12.2026)
 - **„O programie”** (`tp-app/src/about.rs`, sekcja na końcu okna Ustawień – `settings::about_section`): logo z `assets/brand` (`logo-color.svg` na jasnym tle, `logo-light.svg` na ciemnym), nazwa i wersja (`env!("CARGO_PKG_VERSION")`), autor Mariusz Kolasiński, licencja GPL-3.0-or-later, odnośniki: pełny tekst licencji, licencje bibliotek, repozytorium. Pliki `LICENSE.txt` i `THIRD-PARTY-NOTICES.txt` z katalogu launchera (`LaunchContext::launcher_exe`, czyli katalog instalacji), a gdy go nie ma albo pliku brak – strona `blob/main/...` w repozytorium GitHub. Otwieranie: `ShellExecuteW("open")` w wątku `tp-open-link`, błąd pomijany. Zdarzenie `SettingsEvent::OpenLink(AboutLink)`.
