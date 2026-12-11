@@ -18,7 +18,7 @@
          (cyfrowa cisza): przeskok + bufor urządzenia < 50 ms, CPU przy 0,75× i 1,0×.
     4. Cały program (teacherplay-app.exe release, TEACHERPLAY_DATA_DIR w <WorkDir>, 20 plików
        na liście, tempo 0,75×): czas do pokazania okna (informacyjnie – plan nie podaje
-       liczby), RAM w spoczynku ≤ 80 MB (prywatny zestaw roboczy, jak „Pamięć” w Menedżerze
+       liczby), RAM w spoczynku ≤ 90 MB (prywatny zestaw roboczy, jak „Pamięć” w Menedżerze
        zadań), CPU w bezczynności ≈ 0%, CPU w trakcie odtwarzania ≤ 3% (Spacja wysyłana do
        okna programu; plik testowy jest bardzo cichy).
 
@@ -234,7 +234,7 @@ if (-not $SkipApp -and (Test-Path $appExe)) {
             $idle = Measure-Cpu $p $IdleSeconds
             Add-Result 'CPU programu w bezczynności (§3.5: 0%)' $idle '% CPU' 0.1
             $p.Refresh()
-            Add-Result 'RAM w spoczynku, 20 plików, prywatny zestaw roboczy (§3.5)' ((Get-PrivateWs $p.Id) / 1MB) 'MB' 80
+            Add-Result 'RAM w spoczynku, 20 plików, prywatny zestaw roboczy (§3.5)' ((Get-PrivateWs $p.Id) / 1MB) 'MB' 90
             Add-Result 'RAM w spoczynku, pełny zestaw roboczy' ($p.WorkingSet64 / 1MB) 'MB' $null
             Add-Result 'RAM w spoczynku, pamięć prywatna (commit)' ($p.PrivateMemorySize64 / 1MB) 'MB' $null
             Write-Host ("   ustalenie bezczynności po {0:N1} s" -f $settle)

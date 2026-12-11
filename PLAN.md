@@ -149,7 +149,7 @@ Wszystkie zależności to MIT, Apache-2.0 lub MPL-2.0, zgodne z GPL-3.0. Program
 
 ### 3.5 Lekkość (budżety, sprawdzane w Fazie 7)
 - `.exe` aplikacji ≤ 15 MB, launcher ≤ 1 MB, instalator ≤ 10 MB.
-- RAM w spoczynku ≤ 80 MB z 20 plikami na liście.
+- RAM w spoczynku ≤ 90 MB z 20 plikami na liście (było 80 MB; podniesione 11.12.2026 decyzją autora – renderer DirectX 12 zajmuje pamięć sterownika karty).
 - CPU w trakcie odtwarzania ≤ 3% na typowym laptopie, 0% gdy nic się nie dzieje (egui odświeża tylko przy zmianach i podczas odtwarzania).
 - Profil release: `lto = "fat"`, `codegen-units = 1`, `opt-level = 3`, `strip = true`, `panic = "abort"`.
 
