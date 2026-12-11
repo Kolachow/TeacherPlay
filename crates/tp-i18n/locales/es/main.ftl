@@ -349,6 +349,11 @@ detail-part-missing = { $name } · falta la grabación: se omite
 detail-skipped = Partes sin grabación omitidas: { $count }
 detail-part-unreadable = { $name } · no se puede abrir: se omite
 detail-skipped-unreadable = Partes omitidas que no se pueden reproducir: { $count }. No se pudo abrir: { $names }.
+pl-copy-missing-recordings = Copied the playlist; { $count ->
+         [one] { $count } part is
+        *[other] { $count } parts are
+    } waiting for recordings that are not in the library.
+pl-copy-files-not-added = Files not added to the playlist copy because they are no longer in the library: { $count }.
 detail-nothing-to-play = La línea de detalle no tiene partes para reproducir.
 detail-no-parts-selected = Selecciona en la forma de onda al menos una parte con sonido.
 dl-title = Fragmentos guardados

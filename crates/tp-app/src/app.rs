@@ -461,6 +461,24 @@ impl TeacherPlayApp {
         self.toasts.show(text, ToastKind::Error, Instant::now());
     }
 
+    /// Dymki po „Zapisz jako…” (D2): części czekające na brakujące nagrania (informacja)
+    /// i pliki z listy, których nie udało się dodać (błąd).
+    fn report_save_as(&mut self, report: &tp_store::DuplicateReport) {
+        let count = |n: usize| i64::try_from(n).unwrap_or(i64::MAX);
+        if report.missing_recordings > 0 {
+            self.info(self.i18n.tr_args(
+                "pl-copy-missing-recordings",
+                &[("count", count(report.missing_recordings).into())],
+            ));
+        }
+        if report.files_not_added > 0 {
+            self.toast_error(self.i18n.tr_args(
+                "pl-copy-files-not-added",
+                &[("count", count(report.files_not_added).into())],
+            ));
+        }
+    }
+
     /// Błąd z `tp-store` jako komunikat w bieżącym języku.
     fn store_error(&mut self, e: &tp_store::Error) {
         self.store_error_in(e, StoreOp::Other);
@@ -1809,17 +1827,10 @@ impl TeacherPlayApp {
                     return;
                 };
                 match ops::save_playlist_as(store, source, &panel, text) {
-                    Ok((id, skipped)) => {
+                    Ok((id, report)) => {
                         self.refresh_playlists();
                         self.open_playlist(Some(id));
-                        if skipped > 0 {
-                            self.info(
-                                self.i18n.tr_args(
-                                    "detail-skipped",
-                                    &[("count", (skipped as i64).into())],
-                                ),
-                            );
-                        }
+                        self.report_save_as(&report);
                     }
                     Err(e) => self.store_error(&e),
                 }

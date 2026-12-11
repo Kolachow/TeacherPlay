@@ -347,6 +347,11 @@ detail-part-missing = { $name } · recording missing – skipped
 detail-skipped = Skipped parts with no recording: { $count }
 detail-part-unreadable = { $name } · cannot be opened – skipped
 detail-skipped-unreadable = Skipped parts that cannot be played: { $count }. Could not open: { $names }.
+pl-copy-missing-recordings = Copied the playlist; { $count ->
+         [one] { $count } part is
+        *[other] { $count } parts are
+    } waiting for recordings that are not in the library.
+pl-copy-files-not-added = Files not added to the playlist copy because they are no longer in the library: { $count }.
 detail-nothing-to-play = The detail line has no parts to play.
 detail-no-parts-selected = Select at least one part with sound on the waveform.
 dl-title = Saved fragments

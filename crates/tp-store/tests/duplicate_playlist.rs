@@ -4,8 +4,8 @@
 
 use tp_core::{FrameRange, PauseAction, StartMarker};
 use tp_store::{
-    Command, DataDir, Error, ItemId, MediaHistory, MediaId, NewDetailPart, NewMarker, PlaylistId,
-    Store,
+    Command, DataDir, Error, FileRef, ItemId, MediaHistory, MediaId, NewDetailPart, NewMarker,
+    PlaylistId, Store,
 };
 
 // ---------------------------------------------------------------------------------------------
@@ -253,6 +253,8 @@ fn pelna_kopia_wszystkich_elementow() {
             lists: 2,
             list_parts: 5,
             missing_recordings: 0,
+            files_added: 0,
+            files_not_added: 0,
         }
     );
 
@@ -431,4 +433,60 @@ fn kopia_przetrwa_ponowne_otwarcie() {
     assert_eq!(e.store.playlist(copy).unwrap().unwrap().name, "Kopia");
     assert!(!e.store.history_status(copy).unwrap().can_undo());
     assert!(e.store.history_status(pl).unwrap().can_undo());
+}
+
+/// Pliki spoza playlisty w tej samej transakcji: pozycja z innej playlisty (z modyfikacjami),
+/// samo nagranie i pliki, których już nie ma (pominięte, policzone).
+#[test]
+fn dodatkowe_pliki_w_tej_samej_transakcji() {
+    let mut e = env();
+    let (pl, a, _, c) = rich(&mut e);
+    let before = state(&e.store, pl);
+    let other = e.store.create_playlist("Inna").unwrap();
+    let foreign = e
+        .store
+        .add_media_to_playlist(other, a)
+        .unwrap()
+        .created_items[0];
+    e.store
+        .execute(
+            other,
+            Command::add_marker(foreign, NewMarker::new(42, "Obcy")),
+        )
+        .unwrap();
+    let extra = [
+        FileRef::media(c),
+        FileRef::item(a, foreign),
+        FileRef::media(MediaId(9999)),
+        FileRef::item(a, ItemId(9999)),
+    ];
+
+    let (copy, report) = e
+        .store
+        .duplicate_playlist_with(pl, "Kopia", &extra)
+        .unwrap();
+    assert_eq!((report.files_added, report.files_not_added), (2, 2));
+    let after = state(&e.store, copy);
+    assert_eq!(after.items[..2], before.items[..]);
+    assert_eq!(after.items.len(), 4);
+    assert_eq!(after.items[2], (c, None, vec![], vec![], vec![]));
+    assert_eq!(after.items[3].0, a);
+    assert_eq!(after.items[3].3, vec![(42, "Obcy".to_owned(), None)]);
+    assert_eq!((after.line, after.lists), (before.line, before.lists));
+    assert!(!e.store.history_status(copy).unwrap().can_undo());
+
+    // Błąd w środku dopisywania cofa też skopiowaną część.
+    let counts = row_counts(&e.store);
+    e.store
+        .conn()
+        .execute_batch(
+            "CREATE TEMP TRIGGER fail_copy BEFORE INSERT ON marker
+             WHEN NEW.label = 'Obcy' BEGIN SELECT RAISE(ABORT, 'test'); END;",
+        )
+        .unwrap();
+    assert!(e
+        .store
+        .duplicate_playlist_with(pl, "Kopia 2", &extra)
+        .is_err());
+    assert_eq!(row_counts(&e.store), counts);
 }

@@ -158,6 +158,12 @@ Wagi (jak w `review-faza9.md`):
   kopiująca wiersze (pozycje z pauzami, znacznikami i opisami, `detail_item` z hashami, także
   bez nagrania, `detail_list`), bez historii. Przy okazji raport do `logs\app.log`, gdy
   usunięcie niepełnej kopii się nie uda.
+- **Poprawione (11.12.2026):** `Store::duplicate_playlist` / `duplicate_playlist_with` w
+  `tp-store/src/duplicate.rs` kopiuje pozycje z modyfikacjami, linię i zapisane listy jedną
+  transakcją, razem z plikami z listy spoza playlisty; historia kopii pusta, błąd nie zostawia
+  nic (nie trzeba już usuwać niepełnej kopii). Części bez nagrania są kopiowane jako „brak
+  nagrania”, a dymek `pl-copy-missing-recordings` podaje ich liczbę. `ops::save_playlist_as`
+  korzysta z nowego API; testy w `tp-store/tests/duplicate_playlist.rs` i `tp-app`.
 
 ### D3. Znacznik czasu kursora czasem pochodzi z nowszego callbacku niż pozycja – rzadki „przystanek” i skok kursora o ok. jeden okres bufora
 

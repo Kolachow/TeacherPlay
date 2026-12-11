@@ -192,6 +192,33 @@ fn komunikaty_w_dymku_i_czyszczenie_linii() {
     assert_eq!(kind, ToastKind::Error);
     assert!(text.contains('3'), "{text}");
 
+    // „Zapisz jako…” (D2): części czekające na brakujące nagrania – dymek informacyjny;
+    // pliki z listy, których nie dodano – dymek błędu; pełna kopia bez uwag – bez dymka.
+    let shown = d.app.toasts.pending(Instant::now()).len();
+    d.app.report_save_as(&tp_store::DuplicateReport::default());
+    assert_eq!(d.app.toasts.pending(Instant::now()).len(), shown);
+    d.app.report_save_as(&tp_store::DuplicateReport {
+        missing_recordings: 4,
+        ..Default::default()
+    });
+    assert_eq!(
+        d.toast(),
+        (
+            d.app
+                .i18n
+                .tr_args("pl-copy-missing-recordings", &[("count", 4i64.into())]),
+            ToastKind::Info
+        )
+    );
+    assert!(d.toast().0.contains('4'));
+    d.app.report_save_as(&tp_store::DuplicateReport {
+        files_not_added: 2,
+        ..Default::default()
+    });
+    let (text, kind) = d.toast();
+    assert_eq!(kind, ToastKind::Error);
+    assert!(text.contains('2'), "{text}");
+
     // Raport eksportu.
     d.app.apply_job_result(JobResult::Exported(Ok((
         "Lekcja".into(),

@@ -362,6 +362,13 @@ detail-part-missing = { $name } · brak nagrania – pomijana
 detail-skipped = Pominięto części bez nagrania: { $count }
 detail-part-unreadable = { $name } · nie można otworzyć – pomijana
 detail-skipped-unreadable = Pominięto części, których nie można odtworzyć: { $count }. Nie udało się otworzyć: { $names }.
+pl-copy-missing-recordings = Skopiowano playlistę; { $count ->
+         [one] { $count } część czeka
+         [few] { $count } części czekają
+         [many] { $count } części czeka
+        *[other] { $count } części czeka
+    } na nagrania, których nie ma w bibliotece.
+pl-copy-files-not-added = Nie dodano do kopii playlisty plików, których nie ma już w bibliotece: { $count }.
 detail-nothing-to-play = Linia szczegółowa nie ma części do odtworzenia.
 detail-no-parts-selected = Zaznacz na widmie co najmniej jedną część z dźwiękiem.
 dl-title = Zapisane fragmenty

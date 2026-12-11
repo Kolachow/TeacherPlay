@@ -3,9 +3,11 @@
 //! `Store`, które z niego korzystają); tworzenie i usuwanie playlist oraz jej kolejność
 //! nie są krokami cofania (patrz PROGRESS.md, Faza 2).
 
-use tp_core::{DetailLine, StartMarker};
+use std::collections::HashSet;
+
+use tp_core::DetailLine;
 use tp_store::{
-    Command, CommandKind, Edit, Error, FileRef, ItemId, MediaHistory, MediaId, NewDetailPart,
+    Command, CommandKind, DuplicateReport, Edit, Error, FileRef, ItemId, MediaHistory, MediaId,
     Outcome, PlaylistId, Result, Store,
 };
 
@@ -50,73 +52,36 @@ pub fn save_as(store: &mut Store, panel: &[FileRef], name: &str) -> Result<Playl
     }
 }
 
-/// „Zapisz jako…” (uwagi autora 1.1 pkt 1): nowa playlista `name` z bieżącą playlistą
-/// `source` – pliki z listy (z pauzami, znacznikami i opisami części, jak „Wyślij do
-/// playlisty”), linia szczegółowa ze znacznikiem Start i zapisane listy fragmentów w tej
-/// samej kolejności. Bez otwartej playlisty (`None`) – same pliki z listy. Historia nowej
-/// playlisty jest pusta; przy błędzie nowa playlista jest usuwana. Części, których nagrania
-/// nie ma już w bibliotece, nie da się skopiować (komenda dodania wymaga nagrania) – zwraca
-/// ich liczbę.
+/// „Zapisz jako…” (uwagi autora 1.1 pkt 1, przegląd po teście D2): nowa playlista `name`
+/// z bieżącą playlistą `source` – pozycje z pauzami, znacznikami i opisami części, linia
+/// szczegółowa ze znacznikiem Start i zapisane listy fragmentów w tej samej kolejności –
+/// w **jednej** transakcji ([`Store::duplicate_playlist_with`]). Pliki z listy, których nie
+/// ma wśród pozycji źródła (np. samo nagranie, `FileRef.item = None`), trafiają w tej samej
+/// transakcji na koniec kopii w kolejności listy; plik, którego już nie ma, jest pomijany
+/// (`files_not_added`). Części bez nagrania w bibliotece są kopiowane jako „brak nagrania”
+/// (`missing_recordings`). Historia nowej playlisty jest pusta, źródło bez zmian; przy
+/// błędzie nie zostaje nic. Bez otwartej playlisty (`None`) – same pliki z listy.
 pub fn save_playlist_as(
     store: &mut Store,
     source: Option<PlaylistId>,
     panel: &[FileRef],
     name: &str,
-) -> Result<(PlaylistId, usize)> {
-    let id = save_as(store, panel, name)?;
+) -> Result<(PlaylistId, DuplicateReport)> {
     let Some(source) = source else {
-        return Ok((id, 0));
+        let id = save_as(store, panel, name)?;
+        let report = DuplicateReport {
+            files_added: panel.len(),
+            ..DuplicateReport::default()
+        };
+        return Ok((id, report));
     };
-    let copied = copy_detail(store, source, id).and_then(|skipped| {
-        store.clear_history(id)?;
-        Ok(skipped)
-    });
-    match copied {
-        Ok(skipped) => Ok((id, skipped)),
-        Err(e) => {
-            let _ = store.delete_playlist(id);
-            Err(e)
-        }
-    }
-}
-
-/// Zapisane listy (po kolei: linia z listy → „Zapisz”) i na końcu linia szczegółowa.
-fn copy_detail(store: &mut Store, source: PlaylistId, target: PlaylistId) -> Result<usize> {
-    let mut skipped = 0;
-    for list in store.detail_lists(source)? {
-        skipped += fill_line(store, target, &list.line)?;
-        store.execute(target, Command::detail_list_save(list.name.as_str()))?;
-    }
-    let line = store.detail_line(source)?;
-    skipped += fill_line(store, target, &line)?;
-    Ok(skipped)
-}
-
-/// Linia playlisty `target` := `line` (części z nagraniami z biblioteki, przerwy, Start).
-fn fill_line(store: &mut Store, target: PlaylistId, line: &DetailLine) -> Result<usize> {
-    store.execute(target, Command::detail_clear())?;
-    let mut parts = Vec::new();
-    let mut sources = Vec::new();
-    for item in &line.items {
-        if let Some(media) = store.media_by_hash(item.recording.as_str())? {
-            parts.push(NewDetailPart::new(media.id, item.range).with_gap(item.gap_after_ms));
-            sources.push(item.id);
-        }
-    }
-    let skipped = line.items.len() - parts.len();
-    if parts.is_empty() {
-        return Ok(skipped);
-    }
-    let outcome = store.execute(target, Command::detail_add_parts(parts, None))?;
-    let start = line.start.and_then(|s| {
-        let i = sources.iter().position(|id| *id == s.item)?;
-        let item = *outcome.created_detail_items.get(i)?;
-        Some(StartMarker { item, at: s.at })
-    });
-    if start.is_some() {
-        store.execute(target, Command::detail_set_start(start))?;
-    }
-    Ok(skipped)
+    let own: HashSet<ItemId> = store.items(source)?.into_iter().map(|i| i.id).collect();
+    let extra: Vec<FileRef> = panel
+        .iter()
+        .filter(|f| f.item.is_none_or(|i| !own.contains(&i)))
+        .copied()
+        .collect();
+    store.duplicate_playlist_with(source, name, &extra)
 }
 
 /// Zapewnia pozycję dla nagrania: otwarta playlista albo – gdy jej nie ma – nowa

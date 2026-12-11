@@ -11,15 +11,18 @@
 //!   samo jak w źródle, a ponowny import pliku przywraca je w obu playlistach.
 //!   [`DuplicateReport::missing_recordings`] podaje ich liczbę, żeby UI mogło o tym
 //!   powiedzieć.
+//! - [`Store::duplicate_playlist_with`] dopisuje w tej samej transakcji pliki spoza
+//!   playlisty (np. z lewego panelu): pozycję z innej playlisty z jej modyfikacjami albo
+//!   samo nagranie. Plik, którego już nie ma (pozycja albo nagranie usunięte), jest
+//!   pomijany i liczony w [`DuplicateReport::files_not_added`].
 
-use std::collections::HashMap;
-
-use rusqlite::{params, Transaction};
+use rusqlite::{params, OptionalExtension, Transaction};
 
 use crate::db::{now_ms, Store};
 use crate::error::{Error, Result};
-use crate::model::PlaylistId;
+use crate::model::{ItemId, PlaylistId};
 use crate::playlist::insert_playlist;
+use crate::session::FileRef;
 
 /// Co trafiło do kopii playlisty ([`Store::duplicate_playlist`]).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -35,6 +38,10 @@ pub struct DuplicateReport {
     /// Skopiowane części (linii i list), których nagrania nie ma w bibliotece – w kopii,
     /// jak w źródle, mają stan „brak nagrania”.
     pub missing_recordings: usize,
+    /// Dodatkowe pliki ([`Store::duplicate_playlist_with`]) dopisane na koniec kopii.
+    pub files_added: usize,
+    /// Dodatkowe pliki pominięte, bo ich pozycji albo nagrania już nie ma.
+    pub files_not_added: usize,
 }
 
 impl Store {
@@ -53,8 +60,23 @@ impl Store {
         source: PlaylistId,
         name: &str,
     ) -> Result<(PlaylistId, DuplicateReport)> {
+        self.duplicate_playlist_with(source, name, &[])
+    }
+
+    /// Jak [`Store::duplicate_playlist`], a w tej samej transakcji na koniec kopii trafiają
+    /// jeszcze `extra` w podanej kolejności: [`FileRef`] z pozycją – kopia pozycji (z
+    /// dowolnej playlisty) z nazwą, pauzami, znacznikami i opisami części, jak „Wyślij do
+    /// playlisty”; bez pozycji – samo nagranie bez modyfikacji. Pliku, którego pozycji albo
+    /// nagrania już nie ma, nie dodaje (nie jest to błąd całej kopii) –
+    /// [`DuplicateReport::files_not_added`].
+    pub fn duplicate_playlist_with(
+        &mut self,
+        source: PlaylistId,
+        name: &str,
+        extra: &[FileRef],
+    ) -> Result<(PlaylistId, DuplicateReport)> {
         let tx = self.conn_mut().transaction()?;
-        let copied = copy_playlist(&tx, source, name)?;
+        let copied = copy_playlist(&tx, source, name, extra)?;
         tx.commit()?;
         Ok(copied)
     }
@@ -64,6 +86,7 @@ fn copy_playlist(
     tx: &Transaction<'_>,
     source: PlaylistId,
     name: &str,
+    extra: &[FileRef],
 ) -> Result<(PlaylistId, DuplicateReport)> {
     let exists: bool = tx.query_row(
         "SELECT EXISTS (SELECT 1 FROM playlist WHERE id = ?1)",
@@ -82,6 +105,13 @@ fn copy_playlist(
         items: copy_items(tx, source, target, now)?,
         ..DuplicateReport::default()
     };
+    for file in extra {
+        if add_extra(tx, target, *file, now)? {
+            report.files_added += 1;
+        } else {
+            report.files_not_added += 1;
+        }
+    }
 
     // Robocza linia szczegółowa (z `start_at`, czyli znacznikiem Start).
     report.line_parts = tx.execute(
@@ -149,32 +179,86 @@ fn copy_items(
         })?;
         rows.collect::<rusqlite::Result<_>>()?
     };
-    let mut ids = HashMap::with_capacity(items.len());
     for (old, media, position, title) in &items {
-        tx.execute(
-            "INSERT INTO playlist_item (playlist_id, media_id, position, title, created_at)
-             VALUES (?1, ?2, ?3, ?4, ?5)",
-            params![target.0, media, position, title, now],
-        )?;
-        ids.insert(*old, tx.last_insert_rowid());
-    }
-    for (old, new) in &ids {
-        tx.execute(
-            "INSERT INTO segment_override (item_id, at_frame, action, length_ms)
-             SELECT ?2, at_frame, action, length_ms FROM segment_override WHERE item_id = ?1",
-            [old, new],
-        )?;
-        tx.execute(
-            "INSERT INTO marker (item_id, at_frame, label, color)
-             SELECT ?2, at_frame, label, color FROM marker WHERE item_id = ?1
-             ORDER BY at_frame, id",
-            [old, new],
-        )?;
-        tx.execute(
-            "INSERT INTO part_note (item_id, at_frame, text)
-             SELECT ?2, at_frame, text FROM part_note WHERE item_id = ?1",
-            [old, new],
-        )?;
+        let new = insert_item(tx, target, *media, *position, title.as_deref(), now)?;
+        copy_modifications(tx, ItemId(*old), new)?;
     }
     Ok(items.len())
+}
+
+/// Dodatkowy plik na końcu kopii; `false`, gdy jego pozycji albo nagrania już nie ma.
+fn add_extra(tx: &Transaction<'_>, target: PlaylistId, file: FileRef, now: i64) -> Result<bool> {
+    let position: i64 = tx.query_row(
+        "SELECT COALESCE(MAX(position) + 1, 0) FROM playlist_item WHERE playlist_id = ?1",
+        [target.0],
+        |r| r.get(0),
+    )?;
+    let media_exists = |id: i64| -> Result<bool> {
+        Ok(tx.query_row(
+            "SELECT EXISTS (SELECT 1 FROM media WHERE id = ?1)",
+            [id],
+            |r| r.get(0),
+        )?)
+    };
+    match file.item {
+        Some(item) => {
+            let row: Option<(i64, Option<String>)> = tx
+                .query_row(
+                    "SELECT media_id, title FROM playlist_item WHERE id = ?1",
+                    [item.0],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .optional()?;
+            let Some((media, title)) = row else {
+                return Ok(false);
+            };
+            let new = insert_item(tx, target, media, position, title.as_deref(), now)?;
+            copy_modifications(tx, item, new)?;
+        }
+        None => {
+            if !media_exists(file.media.0)? {
+                return Ok(false);
+            }
+            insert_item(tx, target, file.media.0, position, None, now)?;
+        }
+    }
+    Ok(true)
+}
+
+fn insert_item(
+    tx: &Transaction<'_>,
+    target: PlaylistId,
+    media: i64,
+    position: i64,
+    title: Option<&str>,
+    now: i64,
+) -> Result<ItemId> {
+    tx.execute(
+        "INSERT INTO playlist_item (playlist_id, media_id, position, title, created_at)
+         VALUES (?1, ?2, ?3, ?4, ?5)",
+        params![target.0, media, position, title, now],
+    )?;
+    Ok(ItemId(tx.last_insert_rowid()))
+}
+
+/// Zmiany pauz, znaczniki i opisy części pozycji `old` → pozycja `new`.
+fn copy_modifications(tx: &Transaction<'_>, old: ItemId, new: ItemId) -> Result<()> {
+    let ids = [old.0, new.0];
+    tx.execute(
+        "INSERT INTO segment_override (item_id, at_frame, action, length_ms)
+         SELECT ?2, at_frame, action, length_ms FROM segment_override WHERE item_id = ?1",
+        ids,
+    )?;
+    tx.execute(
+        "INSERT INTO marker (item_id, at_frame, label, color)
+         SELECT ?2, at_frame, label, color FROM marker WHERE item_id = ?1
+         ORDER BY at_frame, id",
+        ids,
+    )?;
+    tx.execute(
+        "INSERT INTO part_note (item_id, at_frame, text)
+         SELECT ?2, at_frame, text FROM part_note WHERE item_id = ?1",
+        ids,
+    )?;
+    Ok(())
 }

@@ -168,8 +168,16 @@ fn zapisz_jako_kopiuje_biezaca_playliste_z_linia_i_listami() {
     assert!(e.store.detail_line(old).unwrap().items.is_empty());
     assert!(e.store.detail_lists(old).unwrap().is_empty());
 
-    let (copy, skipped) = ops::save_playlist_as(&mut e.store, Some(src), &panel, "Kopia").unwrap();
-    assert_eq!(skipped, 0);
+    let src_steps = e.store.history_status(src).unwrap().undo_steps;
+    let (copy, report) = ops::save_playlist_as(&mut e.store, Some(src), &panel, "Kopia").unwrap();
+    assert_eq!(
+        (
+            report.missing_recordings,
+            report.files_added,
+            report.files_not_added
+        ),
+        (0, 0, 0)
+    );
     assert_eq!(e.store.playlist(copy).unwrap().unwrap().name, "Kopia");
     // Pliki z pauzami i opisami części.
     let items = e.store.items(copy).unwrap();
@@ -224,10 +232,71 @@ fn zapisz_jako_kopiuje_biezaca_playliste_z_linia_i_listami() {
     // Kopia bez historii, źródło bez zmian.
     assert_eq!(e.store.history_status(copy).unwrap().undo_steps, 0);
     assert_eq!(e.store.detail_lists(src).unwrap().len(), 2);
+    assert_eq!(e.store.history_status(src).unwrap().undo_steps, src_steps);
 
     // Bez otwartej playlisty – same pliki.
     let (plain, _) = ops::save_playlist_as(&mut e.store, None, &panel, "Pliki").unwrap();
     assert_eq!(e.store.items(plain).unwrap().len(), 2);
+}
+
+/// Przegląd po teście D2: pliki z listy bez pozycji źródła trafiają na koniec kopii (ta
+/// sama transakcja), plik usunięty z biblioteki jest liczony, a części linii bez nagrania
+/// w bibliotece są kopiowane i liczone w raporcie.
+#[test]
+fn zapisz_jako_dodaje_pliki_spoza_playlisty_i_liczy_brakujace_nagrania() {
+    use tp_core::FrameRange;
+    use tp_store::{MediaHistory, RecordingState};
+
+    let mut e = env();
+    // Trzecie nagranie: tylko w linii szczegółowej, potem usunięte z biblioteki.
+    let third = {
+        let path = second_recording(e._tmp.path());
+        let mut bytes = std::fs::read(&path).unwrap();
+        bytes[0] ^= 0x01;
+        let path = e._tmp.path().join("trzecie.wav");
+        std::fs::write(&path, bytes).unwrap();
+        e.store.import_file(&path).unwrap().media.id
+    };
+    let src = e.store.create_playlist("Lekcja").unwrap();
+    e.store.add_media_to_playlist(src, e.a).unwrap();
+    e.store
+        .execute(
+            src,
+            Command::detail_add_many(
+                [
+                    (e.a, FrameRange::new(0, 500).unwrap()),
+                    (third, FrameRange::new(0, 500).unwrap()),
+                ],
+                None,
+            ),
+        )
+        .unwrap();
+    e.store
+        .remove_media_with(third, MediaHistory::Keep)
+        .unwrap();
+
+    // Lista: pozycja źródła, samo nagranie B i nagranie, którego już nie ma.
+    let mut panel = ops::panel_of(&e.store, src).unwrap();
+    panel.push(FileRef::media(e.b));
+    panel.push(FileRef::media(third));
+    let (copy, report) = ops::save_playlist_as(&mut e.store, Some(src), &panel, "Kopia").unwrap();
+    assert_eq!(report.items, 1);
+    assert_eq!((report.files_added, report.files_not_added), (1, 1));
+    assert_eq!(report.missing_recordings, 1);
+    let media: Vec<_> = e
+        .store
+        .items(copy)
+        .unwrap()
+        .iter()
+        .map(|i| i.media)
+        .collect();
+    assert_eq!(media, vec![e.a, e.b]);
+    let entries = e.store.detail_entries(copy).unwrap();
+    assert_eq!(entries.len(), 2);
+    assert_eq!(entries[1].state, RecordingState::NotInLibrary);
+    assert_eq!(e.store.history_status(copy).unwrap().undo_steps, 0);
+    // Źródło bez zmian.
+    assert_eq!(e.store.items(src).unwrap().len(), 1);
 }
 
 #[test]
