@@ -11,11 +11,13 @@ use tp_store::{
 const DURATION_MS: u64 = 60_000;
 
 struct Fixture {
-    dir: tempfile::TempDir,
     store: Store,
     media: MediaId,
     pl: PlaylistId,
     item: ItemId,
+    // Ostatnie pole: pola są zwalniane w kolejności deklaracji, więc sklep (otwarta
+    // baza SQLite) musi się zamknąć przed usunięciem katalogu tymczasowego (Windows).
+    dir: tempfile::TempDir,
 }
 
 impl Fixture {

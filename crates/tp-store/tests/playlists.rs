@@ -13,8 +13,10 @@ use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipWriter};
 
 struct Env {
-    dir: tempfile::TempDir,
     store: Store,
+    // Ostatnie pole: pola są zwalniane w kolejności deklaracji, więc sklep (otwarta
+    // baza SQLite) musi się zamknąć przed usunięciem katalogu tymczasowego (Windows).
+    dir: tempfile::TempDir,
 }
 
 fn env() -> Env {

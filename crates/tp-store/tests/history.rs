@@ -8,11 +8,13 @@ use tp_store::{
 };
 
 struct Fixture {
-    dir: tempfile::TempDir,
     store: Store,
     media: MediaId,
     pl: PlaylistId,
     item: ItemId,
+    // Ostatnie pole: pola są zwalniane w kolejności deklaracji, więc sklep (otwarta
+    // baza SQLite) musi się zamknąć przed usunięciem katalogu tymczasowego (Windows).
+    dir: tempfile::TempDir,
 }
 
 fn new_playlist(store: &Store, name: &str) -> PlaylistId {
@@ -926,5 +928,7 @@ fn przerwane_usuwanie_nagrania_jest_naprawiane_przy_otwarciu() {
     assert!(!trash.exists());
     assert!(!orphan.exists());
     assert!(store.missing_media().unwrap().is_empty());
+    // Najpierw zamknij bazę, dopiero potem usuń katalog (na Windows otwarty plik blokuje usunięcie).
+    drop(store);
     drop(f.dir);
 }

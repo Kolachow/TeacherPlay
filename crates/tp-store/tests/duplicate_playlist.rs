@@ -13,9 +13,11 @@ use tp_store::{
 // ---------------------------------------------------------------------------------------------
 
 struct Env {
-    dir: tempfile::TempDir,
     data: DataDir,
     store: Store,
+    // Ostatnie pole: pola są zwalniane w kolejności deklaracji, więc sklep (otwarta
+    // baza SQLite) musi się zamknąć przed usunięciem katalogu tymczasowego (Windows).
+    dir: tempfile::TempDir,
 }
 
 fn env() -> Env {

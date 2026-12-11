@@ -530,9 +530,11 @@ mod tests {
     use crate::paths::DataDir;
 
     struct Fixture {
-        _dir: tempfile::TempDir,
         src: PathBuf,
         store: Store,
+        // Ostatnie pole: pola są zwalniane w kolejności deklaracji, więc sklep (otwarta
+        // baza SQLite) musi się zamknąć przed usunięciem katalogu tymczasowego (Windows).
+        _dir: tempfile::TempDir,
     }
 
     fn fixture() -> Fixture {

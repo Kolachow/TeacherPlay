@@ -25,10 +25,12 @@ fn second_recording(dir: &std::path::Path) -> PathBuf {
 }
 
 struct Env {
-    _tmp: tempfile::TempDir,
     store: Store,
     a: MediaId,
     b: MediaId,
+    // Ostatnie pole: pola są zwalniane w kolejności deklaracji, więc sklep (otwarta
+    // baza SQLite) musi się zamknąć przed usunięciem katalogu tymczasowego (Windows).
+    _tmp: tempfile::TempDir,
 }
 
 fn env() -> Env {
